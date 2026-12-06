@@ -1,7 +1,6 @@
 """Tests for the simulation engine."""
 
 import pytest
-from datetime import datetime
 
 from futurebucks.models import (
     Scenario,
@@ -13,7 +12,6 @@ from futurebucks.models import (
     Assumptions,
 )
 from futurebucks.simulation import run_simulation
-from futurebucks.tax_engine import calculate_fica_tax
 
 
 @pytest.fixture
@@ -297,7 +295,7 @@ class TestWindfallFixes:
     """Tests for windfall handling fixes."""
 
     def test_multiple_windfalls_same_year(self, basic_scenario):
-        """Multiple windfall events in the same year should all be counted."""
+        """Taxable and net windfalls conserve cash without double taxation."""
         start_year = basic_scenario.start_year
 
         basic_scenario.life_events = [
@@ -317,18 +315,28 @@ class TestWindfallFixes:
 
         result = run_simulation(basic_scenario)
 
-        # Year 0 has no windfall, year 1 should have both
-        # The $50k goes to gross income, the $100k goes directly to asset
+        # The inheritance is net of tax. Removing it must not change tax or
+        # payroll withholding, only total cash received and invested.
+        basic_scenario.life_events = basic_scenario.life_events[:1]
+        taxable_only = run_simulation(basic_scenario).snapshots[1]
+
         year_1 = result.snapshots[1]
 
-        # Gross income should include the $50k windfall (but NOT the $100k allocated one)
+        # `gross_income` is gross cash inflow, so both receipts appear. The
+        # targeted inheritance remains non-taxable and cannot bypass expenses.
         expected_employment = 100000 * 1.03  # year 1 salary with 3% growth
-        assert year_1.gross_income > expected_employment
-        assert year_1.gross_income == pytest.approx(expected_employment + 50000, rel=0.01)
+        assert year_1.gross_income == pytest.approx(
+            expected_employment + 50_000 + 100_000,
+            rel=0.01,
+        )
+        assert year_1.total_tax == pytest.approx(taxable_only.total_tax)
+        assert year_1.fica_tax == pytest.approx(taxable_only.fica_tax)
 
     def test_allocated_windfall_no_fica(self, basic_scenario):
-        """Windfall allocated to target_asset should not appear in gross_income."""
+        """A targeted net windfall is cash received but is not taxed again."""
         start_year = basic_scenario.start_year
+
+        baseline = run_simulation(basic_scenario).snapshots[1]
 
         basic_scenario.life_events = [
             LifeEvent(
@@ -342,9 +350,15 @@ class TestWindfallFixes:
         result = run_simulation(basic_scenario)
         year_1 = result.snapshots[1]
 
-        # Gross income should be employment only (no windfall in income)
+        # Gross cash inflow includes the inheritance, while income and payroll
+        # tax remain identical to the no-inheritance baseline.
         expected_employment = 100000 * 1.03
-        assert year_1.gross_income == pytest.approx(expected_employment, rel=0.01)
+        assert year_1.gross_income == pytest.approx(
+            expected_employment + 500_000,
+            rel=0.01,
+        )
+        assert year_1.total_tax == pytest.approx(baseline.total_tax)
+        assert year_1.fica_tax == pytest.approx(baseline.fica_tax)
 
 
 class TestFICAFixes:

@@ -1,416 +1,526 @@
 ================================================================================
 FUTUREBUCKS TECHNICAL SUMMARY
-Financial Simulation Engine Design Document
+Household and Lifetime Financial-Planning Engine
 ================================================================================
 
-PURPOSE
--------
-FutureBucks is a life-event-driven financial simulation tool that projects
-household net worth over time, accounting for income, expenses, taxes,
-investment returns, and major life events. It includes Monte Carlo simulation
-for probabilistic analysis of outcomes.
-
-================================================================================
-ARCHITECTURE OVERVIEW
-================================================================================
-
-Core Components:
-  - models.py        : Pydantic data models for all configuration and state
-  - simulation.py    : Deterministic year-by-year simulation engine
-  - monte_carlo.py   : Stochastic simulation with sampling
-  - tax_engine.py    : Federal, state, and FICA tax calculations
-  - charts.py        : Plotly visualizations
-  - app.py           : Streamlit web interface
-  - scenarios.py     : YAML scenario loading/saving
-
-================================================================================
-DATA MODELS
-================================================================================
-
-Distribution (Stochastic Parameters)
-------------------------------------
-Supports three distribution types for Monte Carlo:
-  - normal:    Standard normal distribution (default)
-  - lognormal: Lognormal distribution (always positive, good for returns)
-  - uniform:   Uniform distribution between min and max
-
-Fields:
-  - type: "normal" | "lognormal" | "uniform"
-  - mean: float (central tendency)
-  - stddev: float (volatility, default 0.0)
-  - min/max: float (for uniform distribution)
-
-YAML format supports both scalar and distribution syntax:
-  expected_return: 0.07                              # Scalar (stddev=0)
-  expected_return: {mean: 0.07, stddev: 0.15}        # Normal distribution
-  expected_return: {type: lognormal, mean: 0.07, stddev: 0.15}
-
-Scenario Configuration
-----------------------
-Person:
-  - birth_year: int
-  - retirement_age: int (default 65)
-
-IncomeSource:
-  - amount: float (annual, pre-tax)
-  - growth_rate: Distribution (annual raise %)
-  - start_year/end_year: optional bounds
-
-Asset:
-  - type: "taxable" | "401k" | "roth_ira" | "traditional_ira" | "hsa" |
-          "real_estate" | "other"
-  - balance: float (current value)
-  - expected_return: Distribution (annual return %)
-
-Expense:
-  - amount: float (annual)
-  - inflation_adjusted: bool
-  - start_year/end_year: optional bounds
-
-LifeEvent (types):
-  - income_change: Modify income source amount/growth
-  - expense_change: Modify expense amount
-  - windfall: One-time cash infusion (inheritance, bonus, etc.)
-  - asset_purchase: Buy asset (home, etc.) funded from another asset
-  - child: Add child-related expenses with end_year
-  - retirement: Trigger retirement logic
-
-Assumptions:
-  - inflation_rate: Distribution (default mean=0.025)
-  - market_return_mean: float (default 0.07)
-  - market_return_stddev: float (default 0.15)
-  - state_tax_rate: float (flat state income tax rate)
-
-================================================================================
-SIMULATION ENGINE (simulation.py)
-================================================================================
-
-Year-by-Year Processing
------------------------
-For each year from start_year through life_expectancy (simulation_years computed automatically):
-
-1. INFLATION ADJUSTMENT
-   - All tax brackets, contribution limits, and deductions are inflated
-   - Formula: adjusted_value = base_value * (1 + inflation_rate)^years_from_base
-   - Base year: 2024
-
-2. LIFE EVENT APPLICATION
-   - Process all life events scheduled for this year
-   - Modify income_sources, expenses, and assets accordingly
-   - Windfalls are added to gross_income for tax purposes
-
-3. INCOME CALCULATION
-   - Sum all active income sources
-   - Apply growth: amount * (1 + growth_rate)^years_active
-   - Add any windfall amounts
-
-4. EXPENSE CALCULATION
-   - Sum all active expenses
-   - If inflation_adjusted: amount * (1 + inflation_rate)^years
-
-5. PRE-TAX DEDUCTION ESTIMATION
-   - Estimate 401k contributions based on available savings
-   - Estimate HSA contributions
-   - These reduce taxable income
-
-6. TAX CALCULATION (see Tax Engine section)
-   - Federal income tax (progressive brackets)
-   - State income tax (flat rate)
-   - FICA taxes (Social Security + Medicare)
-
-7. SAVINGS CALCULATION
-   - savings = gross_income - total_tax - total_expenses
-   - Negative savings = drawing from taxable accounts
-
-8. ASSET ALLOCATION
-   Priority order for positive savings:
-   a) 401k (up to limit, including catch-up if age >= 50)
-   b) HSA (up to limit if available)
-   c) Roth IRA (income phase-out applies)
-   d) Traditional IRA (if Roth not available)
-   e) Taxable brokerage (remainder)
-
-9. INVESTMENT RETURNS
-   - Apply expected_return to each asset
-   - Formula: new_balance = balance * (1 + return_rate)
-
-10. MILESTONE TRACKING
-    - Check net worth thresholds: $100K, $500K, $1M, $2M, $3M, $5M, $10M, etc.
-    - Check FIRE milestone: net_worth * 0.04 >= annual_expenses
-    - Record year when each milestone is first achieved
-
-================================================================================
-TAX ENGINE (tax_engine.py)
-================================================================================
-
-Federal Income Tax (2024 MFJ Brackets)
---------------------------------------
-Brackets are inflation-adjusted each year:
-  $0 - $23,200:        10%
-  $23,200 - $94,300:   12%
-  $94,300 - $201,050:  22%
-  $201,050 - $383,900: 24%
-  $383,900 - $487,450: 32%
-  $487,450 - $731,200: 35%
-  $731,200+:           37%
-
-Calculation:
-  taxable_income = gross_income - pre_tax_deductions - standard_deduction
-  federal_tax = sum of marginal taxes across brackets
-
-State Income Tax
-----------------
-Flat rate applied to taxable income (configurable per scenario).
-Default: 5% (North Carolina rate)
-
-FICA Taxes
-----------
-Social Security:
-  - Rate: 6.2% employee + 6.2% employer (12.4% total for self-employed)
-  - Wage cap: $168,600 (2024, inflation-adjusted)
-  - Calculation: min(gross_income, ss_wage_cap) * 0.062
-
-Medicare:
-  - Rate: 1.45% employee + 1.45% employer
-  - No wage cap
-  - Additional Medicare Tax: 0.9% on income over $250,000 (MFJ)
-  - Calculation: gross_income * 0.0145 + max(0, gross_income - 250000) * 0.009
-
-Total Tax
----------
-total_tax = federal_tax + state_tax + fica_tax
-
-Capital Gains Tax (for future withdrawals)
-------------------------------------------
-Long-term (held > 1 year):
-  0% if taxable_income <= $94,050
-  15% if taxable_income <= $583,750
-  20% if taxable_income > $583,750
-
-Short-term: Taxed as ordinary income
-
-================================================================================
-CONTRIBUTION LIMITS (2024, Inflation-Adjusted)
-================================================================================
-
-401(k):
-  - Base limit: $23,000
-  - Catch-up (age 50+): $7,500 additional
-  - Total max: $30,500
-
-IRA (Traditional & Roth):
-  - Base limit: $7,000
-  - Catch-up (age 50+): $1,000 additional
-
-Roth IRA Income Phase-out (MFJ):
-  - Phase-out begins: $230,000 MAGI
-  - Phase-out ends: $240,000 MAGI
-  - Linear reduction in contribution limit
-
-HSA (Family coverage):
-  - Limit: $8,300
-
-================================================================================
-MONTE CARLO SIMULATION (monte_carlo.py)
-================================================================================
-
-Purpose
--------
-Run N simulations (default 1000) with stochastic parameters to generate
-probability distributions of outcomes.
-
-Stochastic Parameters
----------------------
-Each simulation samples independent values for each year:
-  1. Inflation rate (per year)
-  2. Asset returns (per asset, per year)
-  3. Income growth rates (per source, per year)
-
-Default Volatility (when YAML uses scalar values)
--------------------------------------------------
-If a parameter has stddev=0, defaults are applied:
-  - Asset returns: Use market_return_stddev from assumptions (default 15%)
-  - Real estate: 5% stddev
-  - Income growth: 2% stddev
-  - Inflation: 1% stddev
-
-SampledScenario Class
----------------------
-Pre-samples all stochastic values before running simulation:
-  - inflation_samples[year_index] -> float
-  - asset_return_samples[asset_name][year_index] -> float
-  - income_growth_samples[source_name][year_index] -> float
-
-Aggregation
------------
-After running N simulations, results are aggregated:
-  - Percentiles: 10th, 25th, 50th (median), 75th, 90th
-  - Mean and standard deviation
-  - Per-year snapshots for time series visualization
-
-Milestone Probabilities
------------------------
-For each milestone (e.g., net worth $1M):
-  - probability = count(simulations that achieved) / total_simulations
-  - median_year = median of years when achieved (if achieved)
-  - p10_year, p90_year = timing range
-
-Dynamic Milestone Selection
+STATUS AND PRODUCT CONTRACT
 ---------------------------
-Higher milestones ($10M, $20M, $50M) are included in output when the
-median final net worth exceeds those thresholds.
+FutureBucks is a local, scenario-driven household simulator. It supports:
 
-Reproducibility
----------------
-Seed-based random number generation using numpy.random.Generator.
-Same seed produces identical results.
+  1. accumulation and cash-flow planning;
+  2. a 4%/25x FIRE readiness screen with an early-access bridge test; and
+  3. lifetime retirement projections with explicit insolvency/shortfall output.
+
+The FIRE milestone is not a safe-withdrawal guarantee. The stronger retirement
+outputs are lifetime_solvency, ending_shortfall_debt, the annual shortfall
+series, and Monte Carlo lifetime_solvency_probability.
+
+All scenario inputs are start-year/current nominal amounts unless a field says
+otherwise. Every yearly output is nominal for that year. The engine does not
+currently emit a separate real-dollar result series.
+
+The application is intended for trusted local, single-user operation. It lacks
+the authentication, authorization, encryption, tenant isolation, monitoring,
+retention, and incident-response controls required for public deployment of
+private financial data.
 
 ================================================================================
-FIRE CALCULATION
+ARCHITECTURE
 ================================================================================
 
-FIRE Number
+  models.py        Strict Pydantic scenario, state, and result contracts
+  simulation.py    Shared deterministic household accounting engine
+  monte_carlo.py   Sampling and aggregation around the shared engine
+  tax_engine.py    2026-base-year federal, NC, payroll, and LTCG estimates
+  scenarios.py     Confined private YAML loading and atomic persistence
+  sensitivity.py   Parameter sensitivity and two-variable what-if analysis
+  charts.py        Plotly/Altair result visualizations
+  app.py           Streamlit user interface and stale-result invalidation
+
+There is one accounting path: Monte Carlo supplies sampled annual values to
+run_simulation(). It does not maintain a second cash-flow implementation.
+
+================================================================================
+SCENARIO CONTRACT (schema_version: 1)
+================================================================================
+
+Validation policy
+-----------------
+Scenario configuration models use extra="forbid" and reject unknown keys,
+non-finite numbers, invalid bounds, and invalid event detail keys. Person,
+income-source, asset, and expense identities must be unique wherever the
+engine uses names as keys. Owner references must match a person name.
+
+Legacy scalar stochastic values remain accepted and are coerced to
+Distribution(mean=value, stddev=0). This is input compatibility, not output
+compatibility: lifetime horizons, household ownership, event timing, FIRE
+capital, withdrawals, and shortfall accounting intentionally change results.
+
+People and horizon
+------------------
+Scenario.person is the primary person. Scenario.household_members contains
+additional people. PersonConfig includes:
+
+  name, birth_year, retirement_age, life_expectancy,
+  social_security_start_age, social_security_annual_benefit
+
+The projection ends at the primary person's projection_end_age when supplied;
+otherwise it ends at the latest life-expectancy year among all household
+members. Endpoints are inclusive. The UI uses the primary person's age for the
+chart axis and retirement target labels.
+
+IncomeSource
+------------
+Key fields:
+
+  name, owner, income_type, amount, growth_rate, target_asset,
+  start_year/start_month, end_year/end_month,
+  continues_after_retirement
+
+income_type is one of wages, self_employment, unemployment, passive,
+non_taxable, social_security, or capital_gains. non_taxable is spendable cash
+excluded from the modeled income-tax base. Only wages and self_employment are
+payroll-tax income. Earned income normally ends at its owner's retirement age.
+Passive and Social Security income can continue. Boundary-year income is
+prorated by active month. Overlapping ongoing earned-income intervals for a
+named owner are rejected; one-year bonus/severance sources are permitted.
+target_asset, when supplied, must name a liquid taxable account and directs
+only cash remaining after taxes, spending, debt repayment, and modeled pre-tax
+contributions.
+
+YearlySnapshot.gross_income is total gross cash inflow, including taxable
+income and non-taxable receipts. Taxable income, payroll-tax wages, and cash
+income are classified separately before tax and cash-flow settlement.
+
+An explicitly owned source is active through the owner's death year and stops
+afterward. Ownerless wages, self-employment, unemployment, and Social Security
+sources use the primary person for death semantics. Ownerless passive,
+non_taxable, and capital-gains sources are household-level and follow their
+configured dates. Configured per-person Social Security, Medicare, and long-
+term-care amounts also stop after that person's death year. Recurring household
+expenses do not change automatically after a death.
+
+Asset
+-----
+Key fields:
+
+  name, owner, type, balance, expected_return, contribution_limit,
+  is_primary_residence, include_in_fire, liquid, market_exposed, tax_basis
+
+type is taxable, 401k, roth_ira, traditional_ira, hsa, real_estate, or other.
+Unknown/dynamically created assets receive no fabricated return. A primary
+residence is reported separately and never consumed implicitly or counted as
+FIRE capital. include_in_fire is an explicit policy switch. liquid controls
+deficit funding. tax_basis controls the modeled taxable-sale gain fraction.
+An ownerless retirement account uses the primary person for account access,
+earned-compensation limits, and whether contributions remain allowed after
+death.
+
+Expense
+-------
+Key fields:
+
+  name, amount, inflation_adjusted, inflation_category,
+  start_year/start_month, end_year/end_month
+
+Supported category policies are general, healthcare, education, and housing;
+an unknown category falls back to general with a warning. Boundary-year
+expenses are prorated by month. Fixed nominal obligations should set
+inflation_adjusted=false.
+
+HealthcareConfig
+----------------
+One household configuration covers employer-subsidized and post-employer
+coverage, Medicare-era premiums/out-of-pocket estimates, and optional long-
+term-care cost. Family pre-Medicare coverage is modeled once; individual
+coverage is multiplied by the number of pre-Medicare household members.
+Medicare and long-term-care fields are applied per eligible person. Healthcare
+inflation is applied after determining the applicable base cost.
+
+LifeEvent
+---------
+Common fields are name, year, month (1-12), probability (0-1), type, details.
+
+  income_change   Ends an outgoing source and optionally starts a replacement.
+                  Owner, type, growth, and boundary months are preserved or
+                  explicitly supplied.
+
+  expense_change  Ends/replaces or starts an expense and preserves its
+                  category unless a new category is supplied.
+
+  windfall        Requires amount and a deliberate tax/liquidity policy.
+                  tax_treatment is net, wages, ordinary_income, or
+                  capital_gains. liquidity_year can delay availability. A
+                  positive net receipt becomes non-taxable annual cash flow;
+                  its destination is funded only after taxes, expenses, debt,
+                  and contributions, not in the event month. A negative net
+                  amount draws its required target in the event month.
+
+  asset_purchase  Transfers cost from an explicit liquid, non-market-exposed
+                  taxable cash source and creates an asset without creating
+                  value. Investment sources and financed purchases are
+                  rejected. The created asset has no configured return policy.
+
+  child           Creates a bounded, month-aware recurring expense.
+
+  retirement      Ends earned-income streams for one owner or the household.
+
+Event detail keys are type-specific and strictly validated. In Monte Carlo,
+probability is sampled once per event per path, so an event either occurs in
+that path or it does not.
+
+Assumptions
 -----------
-Based on the 4% safe withdrawal rate (Trinity Study).
-FIRE achieved when: net_worth * 0.04 >= annual_expenses
+Important fields:
 
-This implies: FIRE_target = 25 * annual_expenses
+  inflation_rates.general/healthcare/education/housing
+  market_return_mean, market_return_stddev, asset_return_correlation
+  state, state_tax_rate
+  retirement_withdrawal_tax_rate, social_security_taxable_fraction
+  fire_expense_basis, fire_target_expenses
+  irs_retirement_age, irs_retirement_age_increase_per_decade
+  hsa_nonmedical_access_age
+  cash_buffer_months, use_conservative_defaults
 
-FIRE Expense Basis Options
---------------------------
-  - "max": Maximum expenses across all simulated years
-  - "first_year": Expenses in year 1
-  - "current": Current year's expenses (recalculated each year)
-  - "target": User-specified target expense amount
-
-================================================================================
-KEY ASSUMPTIONS AND LIMITATIONS
-================================================================================
-
-Assumptions:
-  1. Tax brackets and limits inflate at the same rate as general inflation
-  2. Investment returns are applied after savings allocation each year
-  3. All income sources are treated as ordinary income (no capital gains distinction on income)
-  4. Employer 401k match is not modeled separately
-  5. Social Security benefits not modeled (could be added as income source)
-  6. Required Minimum Distributions (RMDs) not modeled
-  7. Asset rebalancing not modeled
-  8. Tax-loss harvesting not modeled
-
-Limitations:
-  1. Single filing status not fully supported (uses MFJ brackets)
-  2. No state-specific tax brackets (flat rate only)
-  3. No AMT (Alternative Minimum Tax) calculation
-  4. No estate tax modeling
-  5. Inflation is applied uniformly (no category-specific inflation)
-  6. Real estate appreciation is simplified (no mortgage amortization)
-  7. Healthcare costs before Medicare not modeled separately
+Default FIRE expense policy is max. Default asset-return correlation is 0.75.
+Default IRS age growth is zero; future-law changes are not silently invented.
+fire_target_expenses is mandatory when fire_expense_basis is target. The
+default nonmedical HSA access age is 65.
+The legacy single inflation_rate and optional policy-limit overrides remain
+readable for backward compatibility.
 
 ================================================================================
-OUTPUT METRICS
+DETERMINISTIC SIMULATION
 ================================================================================
 
-Per-Year Snapshot (YearlySnapshot):
-  - year, age
-  - gross_income, net_income
-  - federal_tax, state_tax, fica_tax, total_tax
-  - total_expenses, savings
-  - assets (dict of asset_name -> balance)
-  - net_worth (sum of all assets)
-  - cumulative_taxes_paid
+Initialization
+--------------
+  - Validate name-keyed identities again at the runtime boundary.
+  - Resolve the inclusive lifetime horizon.
+  - Copy scenario inputs into mutable income, expense, and asset state.
+  - Carry shortfall_debt and mutable taxable cost basis explicitly, initialized
+    from scenario balances and any declared tax_basis.
+  - Pre-grow items that began before start_year to the projection boundary.
 
-Simulation Result (SimulationResult):
-  - scenario_name
-  - snapshots: list[YearlySnapshot]
-  - milestones: dict[milestone_name -> year_achieved or None]
-  - fire_target_expenses
+Annual processing order
+-----------------------
+For each year from start_year through the horizon:
 
-Monte Carlo Result (MonteCarloResult):
-  - num_simulations
-  - snapshots: list[MonteCarloSnapshot] (aggregated percentiles per year)
-  - milestone_probabilities: list[MilestoneProbability]
-  - final_net_worth_distribution: list[float] (raw values for histogram)
+  1. Resolve household ages and this year's inflation/growth values.
+  2. Update cumulative price factors and recurring income/expense amounts.
+  3. Inflate 2026 tax-policy values for the projection year.
+  4. Resolve one annual return for each configured asset. In each month, apply
+     that month's events and then one-twelfth of the compounded annual return.
+     Opening assets therefore earn a full year, while a purchase removes cash
+     before its event month's return. Current-year wages, contributions, and
+     annual cash-flow allocations are settled after this loop and receive no
+     current-year return.
+  5. Activate the recurring income and expense streams created by events.
+  6. Calculate month-prorated cash income by owner and tax class. Positive net
+     windfalls are included as non-taxable cash in this annual settlement. Add
+     configured per-person Social Security benefits at each person's claiming
+     age.
+  7. Calculate recurring and healthcare spending.
+  8. Calculate household payroll tax with a separate Social Security wage cap
+     for each earner, including self-employment treatment.
+  9. Iterate the small contribution/tax feedback loop so modeled deductible
+     contributions equal the deduction used in the tax calculation.
+ 10. Calculate federal ordinary income, long-term gain, state, and payroll tax.
+ 11. Calculate cash flow. Positive cash first repays prior shortfall debt.
+     Negative cash liquidates eligible assets; any remainder becomes new
+     shortfall_debt.
+ 12. Allocate investable cash according to the account priority policy and any
+     valid explicit taxable destination.
+ 13. Rebalance cash above the configured buffer into taxable investments when
+     the required configured accounts exist.
+ 14. Record nominal income, tax, spending, sales, shortfall, asset, accessible-
+     capital, FIRE-capital, residence-equity, and net-worth state.
 
-================================================================================
-VISUALIZATION
-================================================================================
+Money-conservation and insolvency policy
+----------------------------------------
+A spending deficit cannot disappear. The engine either:
 
-Charts (Plotly):
-  1. Net Worth Over Time - Line chart with life event markers
-  2. Income vs Expenses - Stacked area chart
-  3. Asset Allocation - Stacked area chart by asset type
-  4. Tax Breakdown - Stacked bar chart (federal, state, FICA)
-  5. Savings Rate - Line chart of savings/income ratio
-  6. Monte Carlo Fan Chart - Percentile bands (10-90, 25-75) with median
-  7. Final Net Worth Histogram - Distribution with percentile markers
-  8. Milestone Probability Chart - Bar chart with probability percentages
+  - sells an eligible liquid taxable asset and records its estimated tax drag;
+  - after the owner's configured access age, withdraws an eligible retirement
+    asset and applies the configured effective withdrawal tax rate; or
+  - records the unfunded amount as shortfall_debt.
 
-================================================================================
-FILE STRUCTURE
-================================================================================
+Positive future cash flow repays shortfall_debt before new investment.
 
-src/futurebucks/
-  ├── __init__.py
-  ├── app.py           # Streamlit UI
-  ├── charts.py        # Plotly visualizations
-  ├── models.py        # Pydantic data models
-  ├── monte_carlo.py   # Monte Carlo simulation
-  ├── scenarios.py     # YAML loading/saving
-  ├── simulation.py    # Deterministic simulation
-  └── tax_engine.py    # Tax calculations
+net_worth = sum(asset balances) - shortfall_debt
 
-scenarios/             # User scenario YAML files
-samples/               # Example scenario templates
-tests/                 # Pytest test suite
+lifetime_solvency is true only if no annual snapshot creates new shortfall debt
+through the projection. It is not inferred from a positive ending balance.
 
-================================================================================
-EXAMPLE YAML SCENARIO
-================================================================================
+Contribution policy
+-------------------
+The current allocation order is configured 401k accounts, one eligible HSA
+family limit, explicit taxable income destinations, Roth IRA accounts subject
+to the MFJ phase-out, then general taxable accounts. For the general taxable
+remainder, the first eligible cash-like account is filled to cash_buffer_months
+and the first eligible taxable investment receives the rest, regardless of
+their YAML ordering. Excess cash is moved to a configured taxable investment.
+401k/IRA limits and catch-ups are applied per owner where applicable. 401k and
+Roth contributions cannot exceed modeled earned compensation for that owner.
+HSA contributions stop at the modeled Medicare age; nonmedical HSA withdrawals
+use hsa_nonmedical_access_age (65 by default). This is a cash-allocation
+heuristic, not an employer-match or tax optimizer. Traditional IRA
+contributions are not automatically allocated.
 
-name: "Example Scenario"
-description: "A sample financial scenario"
-
-person:
-  name: "John & Jane"
-  birth_year: 1990
-  retirement_age: 60
-  life_expectancy: 95  # Simulation runs through life expectancy
-
-income_sources:
-  - name: "Primary Job"
-    amount: 150000
-    growth_rate: {mean: 0.03, stddev: 0.02}  # 3% avg, 2% volatility
-
-assets:
-  - name: "401k"
-    type: "401k"
-    balance: 200000
-    expected_return: {mean: 0.07, stddev: 0.15}  # 7% avg, 15% volatility
-  - name: "Taxable"
-    type: "taxable"
-    balance: 50000
-    expected_return: 0.07  # Uses market_return_stddev from assumptions
-
-expenses:
-  - name: "Living Expenses"
-    amount: 60000
-    inflation_adjusted: true
-
-life_events:
-  - name: "First Child"
-    year: 2028
-    type: "child"
-    details:
-      name: "Child expenses"
-      annual_cost: 20000
-      end_year: 2046
-
-assumptions:
-  inflation_rate: {mean: 0.025, stddev: 0.01}
-  market_return_mean: 0.07
-  market_return_stddev: 0.15
-  state_tax_rate: 0.05
+Scenario-level 401k and IRA limit overrides are per-owner statutory limits,
+not household totals. The HSA override is household-level. Omitting an
+override selects the current base policy value.
 
 ================================================================================
-END OF TECHNICAL SUMMARY
+TAX ENGINE: TAX YEAR 2026 BASELINE
 ================================================================================
+
+Federal filing policy: Married Filing Jointly.
+
+Federal ordinary-income bracket upper bounds:
+
+  24,800 at 10%
+ 100,800 at 12%
+ 211,400 at 22%
+ 403,550 at 24%
+ 512,450 at 32%
+ 768,700 at 35%
+ above 768,700 at 37%
+
+Other base policy values:
+
+  Federal MFJ standard deduction                 32,200
+  NC MFJ standard deduction                      25,500
+  Default NC flat planning rate                    3.99%
+  Social Security wage base                     184,500 per earner
+  401k elective-deferral limit                   24,500 per owner
+  401k age-50 catch-up                             8,000
+  401k age-60-to-63 catch-up                      11,250
+  IRA limit                                        7,500 per owner
+  IRA age-50 catch-up                              1,100
+  HSA family limit                                 8,750 per household
+  Roth IRA MFJ phase-out                     242,000-252,000
+  LTCG MFJ 0% ceiling                             98,900
+  LTCG MFJ 15% ceiling                           613,700
+
+Future projection years inflate bracket thresholds, deductions, contribution
+limits, wage caps, and phase-outs using modeled general inflation. This is a
+model policy, not a forecast of enacted tax law.
+
+Payroll-tax rules distinguish wages, self-employment, and non-earned income.
+The Additional Medicare threshold is a household MFJ threshold. Social
+Security cash benefits are fully available for spending, while the configured
+social_security_taxable_fraction enters the planning-level income-tax base.
+
+Capital-gain income uses simplified federal long-term stacking and a flat state
+rate. Taxable asset withdrawals use mutable aggregate basis: explicit opening
+tax_basis when supplied, a conservative fallback for opening investments, and
+tracked after-tax deposits/transfers with pro-rata basis removal on sale. It
+does not track individual lots, holding periods, loss carryforwards, NIIT, or
+return-level deductions/credits.
+
+================================================================================
+FIRE AND RETIREMENT OUTPUTS
+================================================================================
+
+FIRE capital
+------------
+fire_net_worth includes liquid non-retirement assets and retirement assets with
+include_in_fire=true, excludes retained primary residences and illiquid
+non-retirement property, and is reduced by shortfall debt. Taxable investments
+receive a flat 15% haircut on modeled embedded gains using mutable aggregate
+tax basis. Pre-tax retirement balances receive retirement_withdrawal_tax_rate;
+Roth IRA balances do not. post_tax_accessible_net_worth is the liquid, post-tax
+bridge-capital component after shortfall debt.
+
+Expense bases
+-------------
+  max         Highest horizon spending in start-year purchasing power (default)
+  first_year  First projection year's spending
+  current     Each year's actual spending; can be misleading during cuts
+  target      Explicit, required fire_target_expenses
+
+For a non-current fixed basis, the start-year target is inflated to the year
+being tested. The retirement_ready milestone tests post-tax FIRE capital >=
+25x expenses. The fire_number milestone additionally requires, before each
+account's access age (including hsa_nonmedical_access_age), enough post-tax
+accessible capital for an inflation-adjusted bridge and enough projected
+retirement capital at each staged access date.
+
+This remains a screening rule. It does not implement a full retirement-income
+strategy, dynamic withdrawals, fees, RMDs, conversions, early-access
+exceptions, or a guarantee based on historical safe-withdrawal research.
+
+================================================================================
+MONTE CARLO ENGINE
+================================================================================
+
+Sampling
+--------
+Each simulation receives its own RNG derived from a master seed. The sampled
+provider pre-samples annual category inflation, income growth, and asset
+returns, then calls the shared deterministic accounting path.
+
+Distributions support normal, lognormal, and uniform marginals. Market-exposed
+assets use market_return_stddev when an asset-specific return volatility is not
+provided. Explicit market_exposed overrides inference; otherwise retirement
+accounts and non-cash taxable accounts are treated as market-exposed.
+
+Correlated returns
+------------------
+Market-exposed assets share an annual standard-normal shock. For configured
+correlation rho:
+
+  score_asset = sqrt(rho) * shared_shock
+              + sqrt(1-rho) * independent_shock
+
+The score is mapped into each configured marginal distribution. This prevents
+separate accounts holding the same broad market exposure from producing false
+independent-account diversification. Non-market assets remain independently
+sampled. The model has constant same-year correlation and no regimes,
+autocorrelation, dynamic allocation, or cross-factor dependency model.
+
+Probabilistic events and reproducibility
+----------------------------------------
+Each event probability is a single Bernoulli decision per simulation. Selected
+events retain their configured date and pass through the same deterministic
+event/accounting implementation. A fixed MonteCarloConfig.seed reproduces
+master path seeds and aggregate results.
+
+The deterministic projection includes every configured event whose probability
+is greater than zero. A zero-probability event is disabled in both modes.
+
+Aggregation and interpretation
+------------------------------
+Per-year outputs include p10/p25/p50/p75/p90 net worth, mean, standard
+deviation, median income/spending/savings/shortfall, and probability of carrying
+a shortfall. The configured unique percentile ranks (0 through 100) are also
+returned in each snapshot's net_worth_percentiles mapping; the five fixed fields
+remain for compatibility. Each year's percentile is cross-sectional and does
+not represent one coherent path across all years.
+
+Milestone probability is the fraction of runs that ever reach the milestone
+within the configured horizon. probability_by_target is the fraction reaching
+it by the primary person's retirement year. Timing percentiles are conditional
+on achievement. lifetime_solvency_probability is the unconditional fraction
+of complete paths with no new shortfall.
+
+The default is 2,000 runs. Detailed-analysis mode uses 10,000. These counts do
+not make structural assumptions or tail extrapolation more accurate.
+
+================================================================================
+SCENARIO PERSISTENCE, PRIVACY, AND UI STATE
+================================================================================
+
+Private scenario persistence
+----------------------------
+Source checkouts use the Git-ignored scenarios/ directory. Installed packages
+use the platform's per-user application-data directory, with an absolute
+FUTUREBUCKS_SCENARIOS_DIR override available for explicit placement.
+Persistence accepts only portable direct basenames with YAML suffixes, pins a
+real non-symlink directory, rejects symlink/non-regular files, and performs
+atomic writes. On supported Unix-like systems, the scenario directory is
+forced to owner-only 0700 and files that are read or saved are forced to
+owner-only 0600. Bundled sample copying never overwrites an existing private
+scenario.
+
+This is filesystem hardening, not encryption. Private values remain present on
+disk and in application memory.
+
+Stale-result control
+--------------------
+The app fingerprints the full validated Scenario JSON. Deterministic, Monte
+Carlo, sensitivity, and what-if results are stored with the scenario
+fingerprint and invalidated when scenario inputs change. Result scenario names
+are also checked before display.
+
+Local-only UI boundary
+----------------------
+Before reading scenario storage, the Streamlit app requires server.address to
+be explicitly localhost, 127.0.0.1, or ::1. It stops on an unset, wildcard, or
+remote bind and shows the loopback launch command. This is a fail-closed local-
+use boundary, not authentication or a public-deployment security model.
+
+Packaging
+---------
+The wheel contains src/futurebucks package code, the public starter sample, and
+metadata. The source-distribution project payload is explicitly allow-listed to
+source, README, LICENSE, and pyproject.toml; the build backend may add standard
+distribution metadata. Both targets exclude scenarios/, .claude/, caches,
+tests, local build output, lockfile, workflows, and the technical summary. CI
+inspects each artifact and fails if a scenarios or .claude path is present or
+if the public starter sample is missing.
+
+================================================================================
+QUALITY AND OPERATIONS
+================================================================================
+
+Supported runtime: Python 3.12 with uv.
+
+Clean installation:
+
+  uv sync --extra dev --frozen
+
+Verification commands:
+
+  uv run pytest
+  uv run ruff check .
+  uv run mypy
+  uv build
+
+CI runs those checks on Python 3.12 and inspects package contents. Ruff's first
+enforced baseline covers correctness-focused E4/E7/E9/F rules. Mypy covers the
+models and financial engine; the dynamic Streamlit state and mutable
+sensitivity boundary are declared as an explicit adoption gap in pyproject.toml.
+
+The application currently has local logs and Streamlit errors but no production
+metrics, tracing, audit event store, alerting, or formal operational SLOs.
+
+================================================================================
+KNOWN PLANNING APPROXIMATIONS
+================================================================================
+
+  - Federal tax is MFJ-only; state tax is a flat-rate approximation.
+  - Social Security benefits are supplied by the user, not estimated from an
+    earnings record, and claiming strategy is not optimized.
+  - No AMT, NIIT, credits, itemized deductions, detailed state rules, estate
+    tax, or full Social Security taxation worksheet.
+  - No RMDs, Roth conversions, early-access exceptions/penalties, inherited
+    account rules, or detailed retirement withdrawal ordering.
+  - No employer match/vesting, pension plan, deferred compensation, RSU/option
+    vesting engine, or benefit-plan optimizer.
+  - No tax-lot history, tax-loss harvesting, wash sales, detailed dividends,
+    or short-term/long-term lot selection.
+  - No mortgage amortization, liabilities beyond explicit shortfall debt,
+    transaction costs, home maintenance, or property-sale taxation.
+  - Healthcare is a configured planning estimate, not a plan/subsidy/IRMAA or
+    claim-level model.
+  - Event probabilities have no dependency graph; dependent futures should be
+    represented as distinct scenarios.
+  - Life expectancy is a fixed horizon, not a mortality distribution.
+  - Person-specific income and healthcare stop after death, but household
+    spending and survivor tax/benefit rules do not change automatically.
+  - Return distributions and a constant correlation do not model regimes,
+    serial correlation, fees, behavioral changes, or dynamic rebalancing.
+
+================================================================================
+MIGRATION REQUIREMENTS FOR DECISION-GRADE SCENARIOS
+================================================================================
+
+  1. Use schema_version: 1 and project through life expectancy.
+  2. Add named household members and owner references for earned income and
+     retirement accounts.
+  3. Classify income types and remove overlapping replacement jobs.
+  4. Add start/end months for partial-year transitions.
+  5. Declare primary residence, liquidity, FIRE inclusion, market exposure,
+     and taxable basis.
+  6. Give windfalls explicit tax_treatment and liquidity_year values.
+  7. Add healthcare and Social Security inputs, or preserve visible zeros
+     rather than relying on fabricated defaults.
+  8. Use max FIRE expenses for anchor cases, a fixed Monte Carlo seed, and an
+     explicit return-correlation assumption.
+  9. Remove stale tax-year overrides unless intentional; 401k and IRA limit
+     overrides are per owner, not household totals.
+
+These migrations intentionally change historical outputs. Existing stored
+outputs should not be compared as if the model semantics were unchanged.

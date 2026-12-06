@@ -287,7 +287,7 @@ class TestSensitivityAnalyzer:
         # Tuple format: (resolved_path, current_value, is_distribution, item_name)
         resolved = analyzer._resolve_path("assumptions.state_tax_rate")
         assert len(resolved) == 1
-        assert resolved[0][1] == pytest.approx(0.0525, rel=0.01)
+        assert resolved[0][1] == pytest.approx(0.0399, rel=0.01)
 
     def test_resolve_path_wildcard(self, basic_scenario):
         """Should resolve wildcard paths."""
@@ -374,6 +374,28 @@ class TestSensitivityAnalyzer:
         assert len(result.variable1_values) == 3
         assert len(result.variable2_values) == 3
         assert len(result.cells) == 9  # 3 x 3
+        low_horizon_results = [
+            cell.result for cell in result.cells if cell.var1_value == 5
+        ]
+        high_horizon_results = [
+            cell.result for cell in result.cells if cell.var1_value == 15
+        ]
+        assert max(high_horizon_results) > max(low_horizon_results)
+
+    def test_simulation_years_sensitivity_sets_projection_end_age(self, basic_scenario):
+        """The derived horizon path should update the writable age contract."""
+        analyzer = SensitivityAnalyzer(basic_scenario)
+
+        modified = analyzer._create_modified_scenario(
+            "simulation_years",
+            10.4,
+            is_distribution=False,
+        )
+
+        current_age = basic_scenario.start_year - basic_scenario.person.birth_year
+        assert modified.projection_end_age == current_age + 10
+        assert modified.simulation_years == 10
+        assert basic_scenario.projection_end_age is None
 
     def test_fire_year_metric(self, basic_scenario):
         """Should be able to analyze FIRE year metric."""

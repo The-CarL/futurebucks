@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
-    "streamlit>=1.40.0",
+    "streamlit>=1.54.0",
     "pandas>=2.2.0",
     "plotly>=5.24.0",
     "altair>=5.4.0",
@@ -17,8 +17,27 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "mypy>=1.14.0",
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
+    "ruff>=0.8.0",
+    "types-pyyaml>=6.0.12.20240917",
+]
+
+[tool.uv]
+# Keep Streamlit's transitive web and artifact stack above versions with
+# published advisories. These constraints apply to lock, sync, run, and export.
+constraint-dependencies = [
+    "certifi>=2026.10.18",
+    "click>=8.3.3",
+    "gitpython>=3.2.1",
+    "idna>=3.15",
+    "pillow>=13.0.0",
+    "protobuf>=6.33.5",
+    "pyarrow>=23.0.1",
+    "requests>=2.33.0",
+    "tornado>=6.5.7",
+    "urllib3>=2.8.0",
 ]
 
 [build-system]
@@ -28,6 +47,54 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/futurebucks"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/futurebucks",
+    "/LICENSE",
+    "/README.md",
+    "/pyproject.toml",
+]
+exclude = [
+    "/.claude",
+    "/.github",
+    "/.mypy_cache",
+    "/.pytest_cache",
+    "/.ruff_cache",
+    "/dist",
+    "/scenarios",
+    "/tests",
+    "/TECHNICAL_SUMMARY.txt",
+    "/uv.lock",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["scenarios"]
+
+[tool.ruff.lint]
+# Keep the first enforced baseline focused on correctness. Broader style rules
+# can be enabled incrementally without weakening CI for undefined names,
+# invalid syntax, or import errors.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/futurebucks"]
+check_untyped_defs = true
+ignore_missing_imports = true
+no_implicit_optional = true
+show_error_codes = true
+warn_redundant_casts = true
+warn_unused_configs = true
+
+# Streamlit's SessionStateProxy and the mutable scenario paths in sensitivity.py
+# do not yet expose stable types. Keep those UI/dynamic boundaries visible as
+# an explicit adoption gap while type-checking the financial engine and models.
+[[tool.mypy.overrides]]
+module = ["futurebucks.app", "futurebucks.sensitivity"]
+ignore_errors = true

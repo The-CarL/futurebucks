@@ -31,11 +31,11 @@ class TestFederalTax:
     def test_second_bracket(self):
         """Income spanning two brackets (MFJ)."""
         # $30,000 taxable income
-        # First $23,200 at 10% = $2,320
-        # Remaining $6,800 at 12% = $816
-        # Total = $3,136
+        # Tax-year 2026 MFJ: first $24,800 at 10% = $2,480
+        # Remaining $5,200 at 12% = $624
+        # Total = $3,104
         tax = calculate_federal_tax(30000)
-        assert tax == pytest.approx(3136, rel=0.01)
+        assert tax == pytest.approx(3104, rel=0.01)
 
     def test_higher_income(self):
         """Test higher income tax calculation."""
@@ -59,9 +59,9 @@ class TestStateTax:
         assert tax == pytest.approx(5000)
 
     def test_nc_rate(self):
-        """Test North Carolina rate (5.25%)."""
-        tax = calculate_state_tax(100000, 0.0525)
-        assert tax == pytest.approx(5250)
+        """Test North Carolina tax-year 2026 rate (3.99%)."""
+        tax = calculate_state_tax(100000, 0.0399)
+        assert tax == pytest.approx(3990)
 
 
 class TestFicaTax:
@@ -149,15 +149,15 @@ class TestCapitalGainsTax:
 
     def test_long_term_0_percent_bracket(self):
         """Low income should have 0% long-term capital gains."""
-        # Under $47,025 total income
+        # Under the tax-year 2026 MFJ zero-rate ceiling.
         tax = calculate_capital_gains_tax(10000, 30000)
         assert tax == pytest.approx(0)
 
     def test_long_term_15_percent_bracket(self):
         """Middle income should have 15% long-term capital gains (MFJ)."""
-        # Total income of $200,000 (above $94,050 MFJ 0% threshold, in 15% bracket)
+        # Total income of $200,000 (above $98,900 MFJ zero-rate threshold).
         tax = calculate_capital_gains_tax(20000, 180000)
-        # All gains should be taxed at 15% (total income $200k, well above $94,050)
+        # All gains are in the 15% band.
         assert tax == pytest.approx(20000 * 0.15)
 
     def test_short_term_gains(self):
@@ -167,8 +167,8 @@ class TestCapitalGainsTax:
         assert tax > 0
 
     def test_long_term_0_percent_bracket_mjf(self):
-        """MFJ 0% bracket extends to $94,050 total income."""
-        # $80k ordinary + $10k gains = $90k total, below $94,050
+        """Tax-year 2026 MFJ 0% bracket extends to $98,900."""
+        # $80k ordinary + $10k gains = $90k total, below $98,900.
         tax = calculate_capital_gains_tax(10000, 80000)
         assert tax == pytest.approx(0)
 

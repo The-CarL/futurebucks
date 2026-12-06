@@ -1,9 +1,17 @@
 """Streamlit application for FutureBucks financial simulation."""
 
-import streamlit as st
-import pandas as pd
+import hashlib
+from typing import Any, cast
 
-from futurebucks.models import SimulationResult, MonteCarloConfig, MonteCarloResult
+import pandas as pd
+import streamlit as st
+
+from futurebucks.models import (
+    MonteCarloConfig,
+    MonteCarloResult,
+    Scenario,
+    SimulationResult,
+)
 from futurebucks.scenarios import (
     list_scenarios,
     list_sample_scenarios,
@@ -21,7 +29,6 @@ from futurebucks.charts import (
     asset_allocation_chart,
     tax_breakdown_chart,
     comparison_chart,
-    savings_rate_chart,
     monte_carlo_fan_chart,
     final_net_worth_histogram,
     milestone_probability_chart,
@@ -31,7 +38,13 @@ from futurebucks.charts import (
     spider_chart,
     sensitivity_summary_table,
 )
-from futurebucks.sensitivity import SensitivityAnalyzer, run_sensitivity_analysis
+from futurebucks.sensitivity import (
+    SensitivityAnalyzer,
+    TargetMetric,
+    TornadoResult,
+    WhatIfMatrix,
+    run_sensitivity_analysis,
+)
 
 
 st.set_page_config(
@@ -40,6 +53,217 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+ANALYSIS_STATE_KEYS = (
+    "simulation_result",
+    "mc_result",
+    "sensitivity_result",
+    "what_if_result",
+)
+ANALYSIS_FINGERPRINT_KEYS = {
+    "simulation_result": "simulation_scenario_fingerprint",
+    "mc_result": "mc_scenario_fingerprint",
+    "sensitivity_result": "sensitivity_scenario_fingerprint",
+    "what_if_result": "what_if_scenario_fingerprint",
+}
+LOCAL_SERVER_ADDRESSES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_local_server_address(address: object) -> bool:
+    """Return whether Streamlit is explicitly bound to a loopback address."""
+    return (
+        isinstance(address, str)
+        and address.strip().lower() in LOCAL_SERVER_ADDRESSES
+    )
+
+
+def _enforce_local_only_bind() -> None:
+    """Stop before reading scenarios when Streamlit is not loopback-bound."""
+    server_address = st.get_option("server.address")
+    if _is_local_server_address(server_address):
+        return
+
+    st.error(
+        "FutureBucks is a local, single-user tool and will not open private "
+        "scenario storage on an unset, wildcard, or remote server address."
+    )
+    st.code(
+        "uv run streamlit run src/futurebucks/app.py "
+        "--server.address 127.0.0.1"
+    )
+    st.stop()
+
+
+def scenario_fingerprint(scenario: Scenario) -> str:
+    """Return a stable identity for every input that can affect a scenario run."""
+    payload = scenario.model_dump_json(exclude_none=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _sidebar_monte_carlo_config(
+    scenario: Scenario,
+    num_simulations: int,
+) -> MonteCarloConfig:
+    """Apply the sidebar path count without discarding scenario MC policy."""
+    return scenario.monte_carlo.model_copy(
+        update={
+            "enabled": True,
+            "num_simulations": num_simulations,
+        }
+    )
+
+
+def clear_analysis_state(state: Any | None = None) -> None:
+    """Clear results that must never survive a scenario input change."""
+    target = st.session_state if state is None else state
+    for result_key in ANALYSIS_STATE_KEYS:
+        target[result_key] = None
+        target[ANALYSIS_FINGERPRINT_KEYS[result_key]] = None
+
+
+def _activate_scenario(
+    scenario: Scenario,
+    yaml_content: str,
+    *,
+    sync_editor_widget: bool,
+    state: Any | None = None,
+) -> str:
+    """Make a scenario current and invalidate results from different inputs."""
+    target = st.session_state if state is None else state
+    fingerprint = scenario_fingerprint(scenario)
+    if target.get("active_scenario_fingerprint") != fingerprint:
+        clear_analysis_state(target)
+
+    target["loaded_scenario"] = scenario
+    target["active_scenario_fingerprint"] = fingerprint
+    target["yaml_editor_content"] = yaml_content
+    if sync_editor_widget:
+        # Sidebar actions execute before the editor widget is instantiated.
+        target["yaml_editor"] = yaml_content
+    return fingerprint
+
+
+def _store_analysis_result(
+    result_key: str,
+    result: Any,
+    scenario: Scenario,
+    state: Any | None = None,
+) -> None:
+    """Bind an analysis result to the exact scenario inputs that produced it."""
+    target = st.session_state if state is None else state
+    target[result_key] = result
+    target[ANALYSIS_FINGERPRINT_KEYS[result_key]] = scenario_fingerprint(scenario)
+
+
+def _current_analysis_result(
+    result_key: str,
+    scenario: Scenario | None,
+    state: Any | None = None,
+) -> Any | None:
+    """Return a result only when it belongs to the exact current scenario."""
+    if scenario is None:
+        return None
+    target = st.session_state if state is None else state
+    result = target.get(result_key)
+    expected = scenario_fingerprint(scenario)
+    if result is None or target.get(ANALYSIS_FINGERPRINT_KEYS[result_key]) != expected:
+        return None
+    result_scenario_name = getattr(result, "scenario_name", scenario.name)
+    if result_scenario_name != scenario.name:
+        return None
+    return result
+
+
+def _invalidate_changed_editor(
+    state: Any | None = None,
+) -> bool:
+    """Invalidate results as soon as the YAML widget differs from its last value."""
+    target = st.session_state if state is None else state
+    editor_content = target.get("yaml_editor")
+    tracked_content = target.get("yaml_editor_content")
+    if (
+        target.get("loaded_scenario") is not None
+        and editor_content is not None
+        and editor_content != tracked_content
+    ):
+        clear_analysis_state(target)
+        target["yaml_editor_content"] = editor_content
+        return True
+    return False
+
+
+def _asset_capital_breakdown(scenario: Scenario, snapshot: Any) -> tuple[float, float]:
+    """Return investable FIRE capital and separately retained primary-home equity."""
+    retained_home = 0.0
+    for asset in scenario.assets:
+        balance = snapshot.assets.get(asset.name, 0.0)
+        if getattr(asset, "is_primary_residence", False):
+            retained_home += balance
+
+    # The snapshot is the source of truth for FIRE eligibility, including
+    # liquidity exclusions and carried shortfall debt. Keep a fallback for
+    # result objects created before this field existed.
+    if hasattr(snapshot, "fire_net_worth"):
+        investable = float(snapshot.fire_net_worth)
+    else:
+        retirement_types = {"401k", "roth_ira", "traditional_ira", "hsa"}
+        investable = sum(
+            snapshot.assets.get(asset.name, 0.0)
+            for asset in scenario.assets
+            if getattr(asset, "include_in_fire", True)
+            and not getattr(asset, "is_primary_residence", False)
+            and (
+                getattr(asset, "liquid", True)
+                or getattr(asset, "type", None) in retirement_types
+            )
+        ) - float(getattr(snapshot, "shortfall_debt", 0.0))
+    return investable, retained_home
+
+
+def _fire_display_expenses(
+    scenario: Scenario,
+    result: SimulationResult,
+    reference_snapshot: Any,
+) -> tuple[float, float]:
+    """Return start-year and reference-year expenses for the FIRE display."""
+    reference_price_factor = (
+        1 + scenario.assumptions.get_inflation_rate("general").mean
+    ) ** (reference_snapshot.year - scenario.start_year)
+
+    if scenario.assumptions.fire_expense_basis == "current":
+        # The current policy compares each snapshot with that same snapshot's
+        # nominal spending. The result's start-year reference is not the
+        # applicable target for a later snapshot in this mode.
+        reference_expenses = float(reference_snapshot.total_expenses)
+        start_year_expenses = (
+            reference_expenses / reference_price_factor
+            if reference_price_factor > 0
+            else reference_expenses
+        )
+    else:
+        start_year_expenses = result.fire_target_expenses
+        reference_expenses = start_year_expenses * reference_price_factor
+
+    return start_year_expenses, reference_expenses
+
+
+def _household_lifetime_endpoint(scenario: Scenario) -> tuple[int, list[str]]:
+    """Return the latest configured death year and member names at that endpoint."""
+    people = [scenario.person, *scenario.household_members]
+    death_years = {
+        person.name: person.birth_year + person.life_expectancy for person in people
+    }
+    endpoint_year = max(death_years.values())
+    endpoint_members = [
+        name for name, death_year in death_years.items() if death_year == endpoint_year
+    ]
+    return endpoint_year, endpoint_members
+
+
+def _configured_opening_net_worth(scenario: Scenario) -> float:
+    """Return net worth before any first-year income, spending, or returns."""
+    return sum(float(asset.balance) for asset in scenario.assets)
 
 
 def format_currency(value: float) -> str:
@@ -72,6 +296,17 @@ def init_session_state():
         st.session_state.sensitivity_result = None
     if "what_if_result" not in st.session_state:
         st.session_state.what_if_result = None
+    if "active_scenario_fingerprint" not in st.session_state:
+        # Results created by an older UI session have no reliable input identity.
+        # Clear them once rather than risk presenting them under changed inputs.
+        clear_analysis_state()
+        scenario = st.session_state.loaded_scenario
+        st.session_state.active_scenario_fingerprint = (
+            scenario_fingerprint(scenario) if scenario is not None else None
+        )
+    for fingerprint_key in ANALYSIS_FINGERPRINT_KEYS.values():
+        if fingerprint_key not in st.session_state:
+            st.session_state[fingerprint_key] = None
 
 
 def sidebar():
@@ -110,19 +345,27 @@ def sidebar():
     if st.sidebar.button("Load Scenario", width="stretch"):
         try:
             scenario = load_scenario(selected)
-            st.session_state.loaded_scenario = scenario
-            st.session_state.yaml_editor_content = scenario_to_yaml(scenario)
+            yaml_content = scenario_to_yaml(scenario)
+            _activate_scenario(
+                scenario,
+                yaml_content,
+                sync_editor_widget=True,
+            )
             # Run simulation immediately
             result = run_simulation(scenario)
-            st.session_state.simulation_result = result
+            _store_analysis_result("simulation_result", result, scenario)
 
             # Run Monte Carlo if enabled
             if st.session_state.mc_enabled:
-                config = MonteCarloConfig(num_simulations=st.session_state.mc_num_sims)
+                config = _sidebar_monte_carlo_config(
+                    scenario,
+                    st.session_state.mc_num_sims,
+                )
                 mc_result = run_monte_carlo(scenario, config)
-                st.session_state.mc_result = mc_result
+                _store_analysis_result("mc_result", mc_result, scenario)
             else:
                 st.session_state.mc_result = None
+                st.session_state.mc_scenario_fingerprint = None
 
             st.sidebar.success(f"Loaded: {scenario.name}")
         except Exception as e:
@@ -154,14 +397,20 @@ def sidebar():
 
     # Monte Carlo settings
     st.sidebar.subheader("Monte Carlo")
-    st.session_state.mc_enabled = st.sidebar.toggle(
+    previous_mc_enabled = st.session_state.mc_enabled
+    mc_enabled = st.sidebar.toggle(
         "Enable Monte Carlo",
         value=st.session_state.mc_enabled,
         help="Run multiple simulations with stochastic parameters",
     )
+    st.session_state.mc_enabled = mc_enabled
+    if mc_enabled != previous_mc_enabled:
+        st.session_state.mc_result = None
+        st.session_state.mc_scenario_fingerprint = None
 
     if st.session_state.mc_enabled:
-        st.session_state.mc_num_sims = st.sidebar.slider(
+        previous_num_sims = st.session_state.mc_num_sims
+        mc_num_sims = st.sidebar.slider(
             "Number of simulations",
             min_value=100,
             max_value=15000,
@@ -169,6 +418,23 @@ def sidebar():
             step=100,
             help="More simulations = more accurate results but slower (10k+ recommended for detailed analysis)",
         )
+        st.session_state.mc_num_sims = mc_num_sims
+        if mc_num_sims != previous_num_sims:
+            st.session_state.mc_result = None
+            st.session_state.mc_scenario_fingerprint = None
+
+        loaded_scenario = st.session_state.loaded_scenario
+        if loaded_scenario is not None:
+            mc_policy = loaded_scenario.monte_carlo
+            policy_notes = []
+            if mc_policy.seed is not None:
+                policy_notes.append(f"reproducible seed {mc_policy.seed}")
+            if mc_policy.detailed_analysis_mode:
+                policy_notes.append("detailed mode (10,000 paths)")
+            if policy_notes:
+                st.sidebar.caption(
+                    "Scenario MC policy: " + ", ".join(policy_notes) + "."
+                )
 
     st.sidebar.divider()
 
@@ -184,8 +450,8 @@ def tab_results(result: SimulationResult):
     """Render the single scenario results tab."""
     scenario = st.session_state.loaded_scenario
 
-    first_snapshot = result.snapshots[0]
     last_snapshot = result.snapshots[-1]
+    opening_net_worth = _configured_opening_net_worth(scenario)
 
     # Life Events Timeline - Prominent display at top
     if scenario.life_events:
@@ -210,7 +476,7 @@ def tab_results(result: SimulationResult):
             icon = event_icons.get(event.type, "📌")
             events_data.append({
                 "Year": event.year,
-                "Age": age,
+                "Primary person age": age,
                 "Event": f"{icon} {event.name}",
                 "Type": event.type.replace("_", " ").title(),
             })
@@ -226,116 +492,140 @@ def tab_results(result: SimulationResult):
 
     # Key Milestones
     st.subheader("Key Milestones")
+    st.caption(
+        "Dollar amounts are nominal (future-year) dollars. Ages shown without a "
+        "person's name are the primary person's age."
+    )
 
-    # FIRE Analysis
+    # FIRE is a screening milestone. It is deliberately presented separately
+    # from the through-horizon cash-flow check below.
     fire_year = result.milestones.get("fire_number")
     target_fire_age = scenario.person.retirement_age
     target_fire_year = scenario.person.birth_year + target_fire_age
-    life_expectancy = scenario.person.life_expectancy
+    projection_end_age = last_snapshot.age
+    projection_end_year = last_snapshot.year
+    household_lifetime_year, endpoint_members = _household_lifetime_endpoint(scenario)
 
-    # Calculate IRS retirement age from target retirement age perspective
-    years_until_irs_from_target = scenario.assumptions.get_years_until_irs_access(target_fire_age)
-    effective_irs_age = target_fire_age + years_until_irs_from_target
+    reference_year = fire_year or min(target_fire_year, projection_end_year)
+    reference_snapshot = next(
+        (snapshot for snapshot in result.snapshots if snapshot.year >= reference_year),
+        last_snapshot,
+    )
+    investable_capital, retained_home_equity = _asset_capital_breakdown(
+        scenario, reference_snapshot
+    )
+    fire_expense_basis, reference_fire_expenses = _fire_display_expenses(
+        scenario,
+        result,
+        reference_snapshot,
+    )
+    fire_capital_target = reference_fire_expenses * 25
 
-    # Bridge period: target retirement to IRS access
-    bridge_years = max(0, effective_irs_age - target_fire_age)
-
-    # Post-IRS period: IRS access to life expectancy
-    post_irs_years = max(0, life_expectancy - effective_irs_age)
-
-    # Find expenses at target retirement age
-    target_snapshot = None
-    for s in result.snapshots:
-        if s.year >= target_fire_year:
-            target_snapshot = s
-            break
-    if target_snapshot is None:
-        target_snapshot = last_snapshot
-
-    annual_expenses = target_snapshot.total_expenses
-
-    # Calculate FIRE requirements
-    bridge_funding_needed = annual_expenses * bridge_years
-
-    # Post-IRS: Use 4% SWR (25x) if 30+ years, otherwise simple multiplication
-    if post_irs_years >= 30:
-        post_irs_multiplier = 25  # 4% SWR
-        swr_note = "4% SWR"
-    else:
-        # For shorter periods, can use higher SWR, but be conservative
-        # Use ~5% for 20 years, ~6% for 15 years, but cap at simple years calc
-        post_irs_multiplier = min(25, post_irs_years * 1.1)  # 10% buffer for sequence risk
-        swr_note = f"{post_irs_years:.0f}yr + 10% buffer"
-
-    post_irs_funding_needed = annual_expenses * post_irs_multiplier
-
-    # Balances at target age
-    accessible_at_target = target_snapshot.accessible_net_worth
-    retirement_at_target = target_snapshot.net_worth - accessible_at_target
-
-    # Estimate retirement account growth during bridge (assuming 7% real return)
-    avg_return = scenario.assumptions.market_return_mean
-    retirement_at_irs_age = retirement_at_target * ((1 + avg_return) ** bridge_years)
-
-    # Display FIRE status
     if fire_year and fire_year <= target_fire_year:
         fire_age = fire_year - scenario.person.birth_year
-        st.success(f"**FIRE Achieved by Target: {fire_year} (Age {fire_age})** - You hit FIRE before your target retirement age of {target_fire_age}!")
+        st.success(
+            f"**FIRE screen passes by the primary person's target age:** "
+            f"{fire_year} (primary age {fire_age})."
+        )
     elif fire_year:
         fire_age = fire_year - scenario.person.birth_year
-        st.warning(f"**FIRE Achieved: {fire_year} (Age {fire_age})** - This is {fire_age - target_fire_age} years after your target retirement age of {target_fire_age}.")
+        st.warning(
+            f"**FIRE screen first passes after the primary person's target age:** "
+            f"{fire_year} (primary age {fire_age}), "
+            f"{fire_age - target_fire_age} years later."
+        )
     else:
-        st.error(f"**FIRE Not Achieved** - You don't reach FIRE during the simulation period.")
+        st.error(
+            f"**FIRE screen does not pass through {projection_end_year}** "
+            f"(primary age {projection_end_age})."
+        )
 
-    # FIRE Expense Breakdown
-    with st.expander("FIRE Requirements Breakdown", expanded=True):
+    st.caption(
+        "The FIRE screen is a capital-and-expense checkpoint. Passing it is not a "
+        "guarantee of retirement success or lifetime solvency."
+    )
+
+    outstanding_shortfall = getattr(last_snapshot, "shortfall_debt", 0.0)
+    reaches_household_lifetime = projection_end_year >= household_lifetime_year
+    if not reaches_household_lifetime:
+        endpoint_label = ", ".join(endpoint_members)
+        year_gap = household_lifetime_year - projection_end_year
+        st.warning(
+            f"**Lifetime funding is not assessed.** The projection ends in "
+            f"{projection_end_year}, {year_gap} years before the latest configured "
+            f"household lifetime endpoint in {household_lifetime_year} "
+            f"({endpoint_label})."
+        )
+    elif not result.lifetime_solvency:
+        peak_shortfall = max(
+            getattr(snapshot, "shortfall_debt", 0.0)
+            for snapshot in result.snapshots
+        )
+        st.error(
+            f"**The plan has an unfunded-spending shortfall during the projection.** "
+            f"Peak carried shortfall: {format_currency(peak_shortfall)}. "
+            f"Ending shortfall at primary age {projection_end_age}: "
+            f"{format_currency(outstanding_shortfall)}."
+        )
+    else:
+        st.info(
+            f"**No outstanding modeled funding shortfall at the horizon:** "
+            f"projection runs through primary age {projection_end_age}."
+        )
+    st.caption(
+        "This through-horizon check reflects only the configured cash flows and model "
+        "assumptions; it is not a promise that the household will remain solvent."
+    )
+
+    with st.expander("FIRE Screening Inputs and Projection Horizon", expanded=True):
         col1, col2, col3, col4 = st.columns(4)
 
         with col1:
-            st.metric("Target FIRE Age", f"{target_fire_age}")
+            st.metric("Primary target retirement age", f"{target_fire_age}")
             st.caption(f"Year {target_fire_year}")
 
         with col2:
-            st.metric("IRS Access Age", f"{effective_irs_age:.1f}")
-            st.caption("401k/IRA/HSA unlock")
+            st.metric("Projection end (primary age)", f"{projection_end_age}")
+            st.caption(f"Year {projection_end_year}")
 
         with col3:
-            st.metric("Life Expectancy", f"{life_expectancy}")
-            st.caption("Planning horizon")
+            st.metric("Latest household lifetime year", f"{household_lifetime_year}")
+            st.caption(", ".join(endpoint_members))
 
         with col4:
-            total_retirement_years = life_expectancy - target_fire_age
-            st.metric("Retirement Years", f"{total_retirement_years:.0f}")
-            st.caption(f"Bridge: {bridge_years:.1f} + Post-IRS: {post_irs_years:.0f}")
+            household_size = 1 + len(getattr(scenario, "household_members", []))
+            st.metric("Household members modeled", f"{household_size}")
+            st.caption("People explicitly configured")
 
         st.divider()
+        capital_col1, capital_col2, capital_col3, capital_col4 = st.columns(4)
+        with capital_col1:
+            st.metric(
+                f"Screen expense basis in {scenario.start_year}",
+                format_currency(fire_expense_basis),
+            )
+        with capital_col2:
+            st.metric(
+                f"25× screen target in {reference_snapshot.year} (nominal)",
+                format_currency(fire_capital_target),
+            )
+        with capital_col3:
+            st.metric(
+                f"Estimated post-tax FIRE capital in {reference_snapshot.year} (nominal)",
+                format_currency(investable_capital),
+            )
+        with capital_col4:
+            st.metric(
+                f"Estimated post-tax bridge capital in {reference_snapshot.year} (nominal)",
+                format_currency(reference_snapshot.post_tax_accessible_net_worth),
+            )
 
-        st.markdown(f"**Annual Expenses at Age {target_fire_age}:** {format_currency(annual_expenses)}")
-
-        req_col1, req_col2 = st.columns(2)
-
-        with req_col1:
-            st.markdown(f"**Phase 1: Bridge Period** (Age {target_fire_age} → {effective_irs_age:.0f})")
-            st.markdown(f"- Duration: {bridge_years:.1f} years")
-            st.markdown(f"- Funding Needed: {format_currency(bridge_funding_needed)}")
-            st.markdown(f"- Taxable Available: {format_currency(accessible_at_target)}")
-            bridge_status = "✅" if accessible_at_target >= bridge_funding_needed else "❌"
-            if accessible_at_target >= bridge_funding_needed:
-                st.markdown(f"- Status: {bridge_status} Covered (surplus: {format_currency(accessible_at_target - bridge_funding_needed)})")
-            else:
-                st.markdown(f"- Status: {bridge_status} Shortfall: {format_currency(bridge_funding_needed - accessible_at_target)}")
-
-        with req_col2:
-            st.markdown(f"**Phase 2: Post-IRS** (Age {effective_irs_age:.0f} → {life_expectancy})")
-            st.markdown(f"- Duration: {post_irs_years:.0f} years ({swr_note})")
-            st.markdown(f"- Funding Needed: {format_currency(post_irs_funding_needed)}")
-            st.markdown(f"- Retirement at FIRE: {format_currency(retirement_at_target)}")
-            st.markdown(f"- Projected at IRS Age: {format_currency(retirement_at_irs_age)} (after {bridge_years:.1f}yr growth)")
-            post_status = "✅" if retirement_at_irs_age >= post_irs_funding_needed else "❌"
-            if retirement_at_irs_age >= post_irs_funding_needed:
-                st.markdown(f"- Status: {post_status} Covered")
-            else:
-                st.markdown(f"- Status: {post_status} Shortfall: {format_currency(post_irs_funding_needed - retirement_at_irs_age)}")
+        if any(getattr(asset, "is_primary_residence", False) for asset in scenario.assets):
+            st.metric(
+                f"Retained primary-home equity in {reference_snapshot.year} "
+                "(nominal; excluded from FIRE)",
+                format_currency(retained_home_equity),
+            )
 
     # Major milestones in columns
     milestone_cols = st.columns(4)
@@ -351,7 +641,7 @@ def tab_results(result: SimulationResult):
     ]
 
     # Filter to only show relevant milestones (achieved or within reach)
-    relevant_milestones = []
+    relevant_milestones: list[tuple[str, int | None, int | None, bool]] = []
     for key, label in key_milestones:
         year = result.milestones.get(key)
         if year:
@@ -365,7 +655,7 @@ def tab_results(result: SimulationResult):
     for i, (label, year, age, achieved) in enumerate(relevant_milestones[:4]):
         with milestone_cols[i]:
             if achieved:
-                st.metric(label, f"{year}", f"Age {age}")
+                st.metric(label, f"{year}", f"Primary age {age}")
             else:
                 st.metric(label, "Not reached", "")
 
@@ -376,29 +666,31 @@ def tab_results(result: SimulationResult):
 
     with col1:
         st.metric(
-            "Starting Net Worth",
-            format_currency(first_snapshot.net_worth),
+            f"Configured opening net worth ({scenario.start_year})",
+            format_currency(opening_net_worth),
         )
     with col2:
         st.metric(
-            "Final Net Worth",
+            "Horizon household net worth (nominal)",
             format_currency(last_snapshot.net_worth),
         )
+        st.caption(f"{last_snapshot.year}, primary age {last_snapshot.age}")
     with col3:
-        growth = last_snapshot.net_worth - first_snapshot.net_worth
+        growth = last_snapshot.net_worth - opening_net_worth
         st.metric(
-            "Total Growth",
+            "Change in net worth (nominal)",
             format_currency(growth),
         )
     with col4:
         st.metric(
-            "Cumulative Taxes",
+            "Cumulative modeled taxes (nominal)",
             format_currency(last_snapshot.cumulative_taxes_paid),
         )
 
     st.divider()
 
     # Charts
+    st.caption("All dollar values in the charts below are nominal.")
     st.plotly_chart(net_worth_chart(result, life_events=scenario.life_events), use_container_width=True)
 
     col1, col2 = st.columns(2)
@@ -427,17 +719,27 @@ def tab_results(result: SimulationResult):
             "net_worth_20m": "Net Worth $20M",
             "net_worth_50m": "Net Worth $50M",
             "net_worth_100m": "Net Worth $100M",
-            "fire_number": "FIRE (4% rule)",
-            "retirement_ready": "Retirement Ready (25x expenses)",
+            "fire_number": "FIRE screen (bridge + 4% rule)",
+            "retirement_ready": "25× capital screen",
         }
 
         for key, label in all_milestone_labels.items():
             year = result.milestones.get(key)
             if year:
                 age = year - scenario.person.birth_year
-                milestone_data.append({"Milestone": label, "Year": str(year), "Age": str(age), "Status": "Achieved"})
+                milestone_data.append({
+                    "Milestone": label,
+                    "Year": str(year),
+                    "Primary person age": str(age),
+                    "Status": "First passes",
+                })
             else:
-                milestone_data.append({"Milestone": label, "Year": "-", "Age": "-", "Status": "Not reached"})
+                milestone_data.append({
+                    "Milestone": label,
+                    "Year": "-",
+                    "Primary person age": "-",
+                    "Status": "Does not pass",
+                })
 
         st.dataframe(
             pd.DataFrame(milestone_data),
@@ -447,6 +749,7 @@ def tab_results(result: SimulationResult):
 
     # Detailed yearly table
     with st.expander("View Yearly Details"):
+        st.caption("All dollar columns are nominal.")
         df_data = []
         for snapshot in result.snapshots:
             # Get taxable brokerage balance
@@ -456,11 +759,11 @@ def tab_results(result: SimulationResult):
             )
             df_data.append({
                 "Year": snapshot.year,
-                "Age": snapshot.age,
-                "Gross Income": f"${snapshot.gross_income:,.0f}",
+                "Primary person age": snapshot.age,
+                "Gross Cash Inflow": f"${snapshot.gross_income:,.0f}",
                 "Income Tax": f"${snapshot.federal_tax + snapshot.state_tax + snapshot.fica_tax:,.0f}",
                 "Assets Sold": f"${snapshot.assets_sold:,.0f}",
-                "Cap Gains Tax": f"${snapshot.capital_gains_tax:,.0f}",
+                "Asset Sale / Withdrawal Tax": f"${snapshot.capital_gains_tax:,.0f}",
                 "Total Tax": f"${snapshot.total_tax:,.0f}",
                 "Expenses": f"${snapshot.total_expenses:,.0f}",
                 "Savings": f"${snapshot.savings:,.0f}",
@@ -506,10 +809,13 @@ def tab_editor():
         if st.button("Run Simulation", width="stretch"):
             try:
                 scenario = yaml_to_scenario(yaml_content)
-                st.session_state.loaded_scenario = scenario
-                st.session_state.yaml_editor_content = yaml_content
+                _activate_scenario(
+                    scenario,
+                    yaml_content,
+                    sync_editor_widget=False,
+                )
                 result = run_simulation(scenario)
-                st.session_state.simulation_result = result
+                _store_analysis_result("simulation_result", result, scenario)
                 st.success("Simulation complete!")
                 st.rerun()
             except Exception as e:
@@ -548,6 +854,10 @@ def tab_comparison():
     results = st.session_state.comparison_results
 
     # Net worth comparison chart
+    st.caption(
+        "All dollar values are nominal. Each scenario may have a different projection "
+        "horizon; compare the reported end year and primary-person age."
+    )
     st.plotly_chart(comparison_chart(results), width="stretch")
 
     st.divider()
@@ -562,7 +872,7 @@ def tab_comparison():
         "net_worth_10m": "$10M",
         "net_worth_20m": "$20M",
         "net_worth_50m": "$50M",
-        "fire_number": "FIRE",
+        "fire_number": "FIRE screen first passes",
     }
 
     # Build comparison table
@@ -583,18 +893,20 @@ def tab_comparison():
 
     st.divider()
 
-    # Final net worth comparison
-    st.subheader("Final Net Worth Comparison")
+    # Projection-horizon net worth comparison
+    st.subheader("Projection-Horizon Net Worth Comparison")
 
     final_data = []
     for result in results:
         last = result.snapshots[-1]
         final_data.append({
             "Scenario": result.scenario_name,
-            "Final Net Worth": format_currency(last.net_worth),
-            "Final Year": last.year,
-            "Final Age": last.age,
-            "Total Taxes Paid": format_currency(last.cumulative_taxes_paid),
+            "Horizon net worth (nominal)": format_currency(last.net_worth),
+            "Projection end year": last.year,
+            "Primary person age": last.age,
+            "Cumulative modeled taxes (nominal)": format_currency(
+                last.cumulative_taxes_paid
+            ),
         })
 
     st.dataframe(
@@ -608,108 +920,113 @@ def tab_monte_carlo():
     """Render the Monte Carlo results tab."""
     st.subheader("Monte Carlo Analysis")
 
-    if not st.session_state.mc_result:
+    scenario = st.session_state.loaded_scenario
+    mc_result: MonteCarloResult | None = _current_analysis_result(
+        "mc_result",
+        scenario,
+    )
+    if not mc_result:
         if not st.session_state.mc_enabled:
             st.info("Enable Monte Carlo in the sidebar and reload a scenario to see probabilistic analysis.")
         else:
-            st.info("Load a scenario to run Monte Carlo simulation.")
+            st.info("Load the current scenario inputs to run Monte Carlo simulation.")
         return
-
-    mc_result: MonteCarloResult = st.session_state.mc_result
-    scenario = st.session_state.loaded_scenario
 
     # Summary metrics
     st.markdown(f"**{mc_result.num_simulations} simulations run**")
 
     final_snapshot = mc_result.snapshots[-1]
+    projection_end_age = final_snapshot.age
+    projection_end_year = final_snapshot.year
+    household_lifetime_year, endpoint_members = _household_lifetime_endpoint(scenario)
+    st.caption(
+        f"Net worth outcomes are nominal dollars at the projection horizon: "
+        f"{projection_end_year}, primary age {projection_end_age}."
+    )
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
         st.metric(
-            "10th Percentile",
+            "10th percentile (nominal)",
             format_currency(final_snapshot.net_worth_p10),
             help="Pessimistic outcome - only 10% of simulations ended lower",
         )
     with col2:
         st.metric(
-            "Median (50th)",
+            "Median (nominal)",
             format_currency(final_snapshot.net_worth_p50),
             help="Middle outcome - half ended higher, half lower",
         )
     with col3:
         st.metric(
-            "90th Percentile",
+            "90th percentile (nominal)",
             format_currency(final_snapshot.net_worth_p90),
             help="Optimistic outcome - only 10% of simulations ended higher",
         )
     with col4:
         st.metric(
-            "Mean ± Std Dev",
+            "Mean ± std. dev. (nominal)",
             format_currency(final_snapshot.net_worth_mean),
             f"± {format_currency(final_snapshot.net_worth_stddev)}",
         )
 
     st.divider()
 
-    # FIRE Requirements Context
-    st.subheader("FIRE Requirements")
-
+    st.subheader("Projection Horizon and Outcome Checks")
     target_fire_age = scenario.person.retirement_age
-    life_expectancy = scenario.person.life_expectancy
-    years_until_irs_from_target = scenario.assumptions.get_years_until_irs_access(target_fire_age)
-    effective_irs_age = target_fire_age + years_until_irs_from_target
-    bridge_years = max(0, effective_irs_age - target_fire_age)
-    post_irs_years = max(0, life_expectancy - effective_irs_age)
-
-    # Find median expenses at target retirement year
-    target_fire_year = scenario.person.birth_year + target_fire_age
-    target_mc_snapshot = None
-    for s in mc_result.snapshots:
-        if s.year >= target_fire_year:
-            target_mc_snapshot = s
-            break
-    if target_mc_snapshot is None:
-        target_mc_snapshot = mc_result.snapshots[-1]
-
-    median_expenses = target_mc_snapshot.total_expenses_median
-    bridge_funding_needed = median_expenses * bridge_years
-
-    # Post-IRS multiplier based on years
-    if post_irs_years >= 30:
-        post_irs_multiplier = 25
-        swr_note = "4% SWR"
-    else:
-        post_irs_multiplier = min(25, post_irs_years * 1.1)
-        swr_note = f"{post_irs_years:.0f}yr + buffer"
-
-    post_irs_funding_needed = median_expenses * post_irs_multiplier
-
     col1, col2, col3, col4 = st.columns(4)
     with col1:
-        st.metric("Target FIRE Age", f"{target_fire_age}")
+        st.metric("Primary target retirement age", f"{target_fire_age}")
     with col2:
-        st.metric("IRS Access Age", f"{effective_irs_age:.1f}")
+        st.metric("Projection end (primary age)", f"{projection_end_age}")
+        st.caption(f"Year {projection_end_year}")
     with col3:
-        st.metric("Life Expectancy", f"{life_expectancy}")
+        st.metric("Latest household lifetime year", f"{household_lifetime_year}")
+        st.caption(", ".join(endpoint_members))
     with col4:
-        total_years = life_expectancy - target_fire_age
-        st.metric("Retirement Years", f"{total_years:.0f}")
+        household_size = 1 + len(getattr(scenario, "household_members", []))
+        st.metric("Household members modeled", f"{household_size}")
 
-    st.markdown(f"**Median Annual Expenses at Age {target_fire_age}:** {format_currency(median_expenses)}")
-    st.markdown(f"- **Phase 1 - Bridge:** {format_currency(bridge_funding_needed)} ({bridge_years:.1f} years from taxable)")
-    st.markdown(f"- **Phase 2 - Post-IRS:** {format_currency(post_irs_funding_needed)} ({post_irs_years:.0f} years, {swr_note})")
+    lifetime_solvency_probability = getattr(
+        mc_result, "lifetime_solvency_probability", 0.0
+    )
+    if projection_end_year < household_lifetime_year:
+        year_gap = household_lifetime_year - projection_end_year
+        st.warning(
+            f"Lifetime funding is not assessed: simulations stop in "
+            f"{projection_end_year}, {year_gap} years before the latest configured "
+            f"household lifetime endpoint in {household_lifetime_year} "
+            f"({', '.join(endpoint_members)})."
+        )
+    else:
+        st.metric(
+            "Paths without any modeled shortfall",
+            f"{lifetime_solvency_probability:.0%}",
+            help=(
+                "Share of paths that never create an unfunded-spending liability "
+                "through the projection. This is not a retirement-success guarantee."
+            ),
+        )
+    st.caption(
+        "The horizon shortfall measure and FIRE screen answer different questions. "
+        "Neither probability guarantees future retirement success."
+    )
 
     st.divider()
 
     # Milestone Probabilities
-    st.subheader("Milestone Probabilities")
+    st.subheader("Screening Milestone Probabilities")
     retirement_age = scenario.person.retirement_age
-    st.caption(f"Showing probability of reaching milestones by retirement age {retirement_age}")
+    st.caption(
+        f"Showing probability of first passing each screen by the primary person's "
+        f"target retirement age {retirement_age}. FIRE is a screening milestone, "
+        "not a lifetime-solvency result."
+    )
 
     for prob in mc_result.milestone_probabilities:
         # Build milestone label
         if prob.milestone == "fire_number":
-            label = "FIRE (25x expenses)"
+            label = "FIRE screen"
         else:
             label = prob.milestone.replace("_", " ").title()
             if prob.target_value:
@@ -722,7 +1039,10 @@ def tab_monte_carlo():
         with col1:
             # Show probability by retirement age
             if prob.target_age and prob.probability_by_target is not None:
-                progress_text = f"{label} by age {prob.target_age}: **{display_prob:.0%}**"
+                progress_text = (
+                    f"{label} by primary age {prob.target_age}: "
+                    f"**{display_prob:.0%}**"
+                )
             else:
                 progress_text = f"{label}: **{display_prob:.0%}**"
 
@@ -736,11 +1056,13 @@ def tab_monte_carlo():
                 median_age = prob.median_year - scenario.person.birth_year if prob.median_year else None
 
                 if p10_age == p90_age:
-                    st.caption(f"Typically age {p10_age}")
+                    st.caption(f"Typically primary age {p10_age}")
                 elif median_age:
-                    st.caption(f"Ages {p10_age}-{p90_age} (median {median_age})")
+                    st.caption(
+                        f"Primary ages {p10_age}-{p90_age} (median {median_age})"
+                    )
                 else:
-                    st.caption(f"Ages {p10_age}-{p90_age}")
+                    st.caption(f"Primary ages {p10_age}-{p90_age}")
             elif prob.probability == 0:
                 st.caption("Not reached")
             else:
@@ -750,6 +1072,7 @@ def tab_monte_carlo():
 
     # Fan Chart
     st.subheader("Net Worth Projections")
+    st.caption("All charted dollar values are nominal.")
     st.plotly_chart(monte_carlo_fan_chart(mc_result), use_container_width=True)
 
     # Histogram and Milestone Chart side by side
@@ -783,16 +1106,16 @@ def tab_sensitivity():
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        target_metric = st.selectbox(
+        target_metric = cast(TargetMetric, st.selectbox(
             "Target Metric",
             ["final_net_worth", "fire_year", "final_savings_rate"],
             format_func=lambda x: {
-                "final_net_worth": "Final Net Worth",
-                "fire_year": "FIRE Year",
+                "final_net_worth": "Horizon Net Worth (Nominal)",
+                "fire_year": "FIRE Screen Year",
                 "final_savings_rate": "Final Savings Rate",
             }.get(x, x),
             help="The metric to analyze sensitivity for",
-        )
+        ))
 
     with col2:
         variation_pct = st.slider(
@@ -822,22 +1145,28 @@ def tab_sensitivity():
                 progress_bar.progress(completed / total)
 
             try:
-                result = run_sensitivity_analysis(
+                run_result = run_sensitivity_analysis(
                     scenario=scenario,
                     target_metric=target_metric,
                     variation_pct=variation_pct,
                     top_n=top_n,
                     progress_callback=update_progress,
                 )
-                st.session_state.sensitivity_result = result
+                _store_analysis_result("sensitivity_result", run_result, scenario)
                 progress_bar.empty()
-                st.success(f"Analysis complete! Analyzed {len(result.sensitivities)} variables.")
+                st.success(
+                    f"Analysis complete! Analyzed "
+                    f"{len(run_result.sensitivities)} variables."
+                )
             except Exception as e:
                 st.error(f"Error running analysis: {e}")
 
     # Display results
-    if st.session_state.sensitivity_result:
-        result = st.session_state.sensitivity_result
+    result = cast(
+        TornadoResult | None,
+        _current_analysis_result("sensitivity_result", scenario),
+    )
+    if result:
 
         st.divider()
 
@@ -845,7 +1174,12 @@ def tab_sensitivity():
         col1, col2 = st.columns([2, 1])
 
         with col1:
-            st.markdown(f"**Base {result.metric_name.replace('_', ' ').title()}:** ")
+            metric_label = {
+                "final_net_worth": "horizon net worth (nominal)",
+                "fire_year": "FIRE screen year",
+                "final_savings_rate": "final savings rate",
+            }.get(result.metric_name, result.metric_name.replace("_", " "))
+            st.markdown(f"**Base {metric_label}:** ")
             if result.metric_name == "final_net_worth":
                 st.markdown(f"### {format_currency(result.base_value)}")
             elif result.metric_name == "fire_year":
@@ -959,7 +1293,7 @@ def tab_sensitivity():
     # Add simulation config
     available_vars.append((
         "simulation_years",
-        f"Simulation Years ({scenario.simulation_years} years)",
+        f"Projection Years ({scenario.simulation_years} years)",
     ))
 
     # Initialize analyzer
@@ -1046,15 +1380,15 @@ def tab_sensitivity():
             st.warning(f"Could not resolve path: {var2_path}")
             can_run_what_if = False
 
-    what_if_metric = st.selectbox(
+    what_if_metric = cast(TargetMetric, st.selectbox(
         "What-If Target Metric",
         ["final_net_worth", "fire_year"],
         format_func=lambda x: {
-            "final_net_worth": "Final Net Worth",
-            "fire_year": "FIRE Year",
+            "final_net_worth": "Horizon Net Worth (Nominal)",
+            "fire_year": "FIRE Screen Year",
         }.get(x, x),
         key="what_if_metric",
-    )
+    ))
 
     if st.button("Run What-If Analysis", disabled=not can_run_what_if):
         with st.spinner(f"Running what-if analysis ({var1_steps * var2_steps} simulations)..."):
@@ -1071,7 +1405,7 @@ def tab_sensitivity():
                 return label
 
             try:
-                what_if_result = analyzer.run_what_if_matrix(
+                run_what_if_result = analyzer.run_what_if_matrix(
                     variable1_path=var1_path,
                     variable1_range=(var1_min, var1_max, var1_steps),
                     variable2_path=var2_path,
@@ -1081,15 +1415,20 @@ def tab_sensitivity():
                     variable1_label=clean_label(var1_label),
                     variable2_label=clean_label(var2_label),
                 )
-                st.session_state.what_if_result = what_if_result
+                _store_analysis_result(
+                    "what_if_result", run_what_if_result, scenario
+                )
                 progress_bar.empty()
                 st.success("What-if analysis complete!")
             except Exception as e:
                 st.error(f"Error: {e}")
 
     # Display what-if results
-    if st.session_state.what_if_result:
-        what_if_result = st.session_state.what_if_result
+    what_if_result = cast(
+        WhatIfMatrix | None,
+        _current_analysis_result("what_if_result", scenario),
+    )
+    if what_if_result:
 
         st.plotly_chart(
             sensitivity_heatmap(what_if_result),
@@ -1099,14 +1438,17 @@ def tab_sensitivity():
         st.caption(
             f"Heatmap shows {what_if_result.metric_name.replace('_', ' ').title()} "
             f"for different combinations of {what_if_result.variable1_label} and {what_if_result.variable2_label}. "
-            f"Green = better outcomes, Red = worse outcomes."
+            f"Green = better outcomes, Red = worse outcomes. Dollar outputs are nominal; "
+            "a FIRE year is only the first year the screening rule passes."
         )
 
 
 def main():
     """Main application entry point."""
+    _enforce_local_only_bind()
     init_session_state()
     sidebar()
+    _invalidate_changed_editor()
 
     # Main content area
     if st.session_state.loaded_scenario:
@@ -1120,10 +1462,14 @@ def main():
     tab1, tab2, tab3, tab4, tab5 = st.tabs(["Results", "Monte Carlo", "Sensitivity", "Editor", "Comparison"])
 
     with tab1:
-        if st.session_state.simulation_result:
-            tab_results(st.session_state.simulation_result)
+        simulation_result = _current_analysis_result(
+            "simulation_result",
+            st.session_state.loaded_scenario,
+        )
+        if simulation_result:
+            tab_results(simulation_result)
         else:
-            st.info("Load and run a scenario to see results.")
+            st.info("Load and run the current scenario inputs to see results.")
 
     with tab2:
         tab_monte_carlo()

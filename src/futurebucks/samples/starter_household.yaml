@@ -1,0 +1,74 @@
+schema_version: 1
+name: "Starter household"
+description: "Public example with generic values; replace every input before using it for planning."
+start_year: 2026
+
+person:
+  name: "Primary"
+  birth_year: 1990
+  retirement_age: 65
+  life_expectancy: 95
+  social_security_start_age: 67
+  social_security_annual_benefit: 0
+
+household_members: []
+
+income_sources:
+  - name: "Primary job"
+    owner: "Primary"
+    income_type: "wages"
+    amount: 100000
+    growth_rate: 0.03
+    start_year: 2026
+    continues_after_retirement: false
+
+assets:
+  - name: "Cash savings"
+    owner: "Primary"
+    type: "taxable"
+    balance: 25000
+    tax_basis: 25000
+    expected_return: 0.02
+    liquid: true
+    include_in_fire: true
+    market_exposed: false
+  - name: "Primary 401k"
+    owner: "Primary"
+    type: "401k"
+    balance: 100000
+    expected_return:
+      type: "normal"
+      mean: 0.06
+      stddev: 0.15
+    liquid: false
+    include_in_fire: true
+    market_exposed: true
+
+expenses:
+  - name: "Core living expenses"
+    amount: 60000
+    inflation_adjusted: true
+    inflation_category: "general"
+
+life_events: []
+
+assumptions:
+  inflation_rates:
+    general: {mean: 0.025, stddev: 0.01}
+    healthcare: {mean: 0.055, stddev: 0.015}
+    education: {mean: 0.04, stddev: 0.01}
+    housing: {mean: 0.03, stddev: 0.015}
+  market_return_mean: 0.06
+  market_return_stddev: 0.15
+  asset_return_correlation: 0.75
+  state: "NC"
+  state_tax_rate: 0.0399
+  retirement_withdrawal_tax_rate: 0.20
+  social_security_taxable_fraction: 0.85
+  fire_expense_basis: "max"
+  cash_buffer_months: 6
+
+monte_carlo:
+  enabled: true
+  num_simulations: 2000
+  seed: 20260720

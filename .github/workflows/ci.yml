@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: uv sync --extra dev --frozen
+
+      - name: Test
+        run: uv run pytest
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Type-check
+        run: uv run mypy
+
+      - name: Audit production dependencies
+        run: uv export --frozen --no-dev --no-emit-project | uvx pip-audit --disable-pip -r /dev/stdin
+
+      - name: Build distributions
+        run: uv build
+
+      - name: Verify distribution privacy
+        run: |
+          uv run python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import tarfile
+          import zipfile
+
+          forbidden = {".claude", "scenarios"}
+          violations = []
+          missing_samples = []
+          artifacts = [
+              artifact
+              for artifact in sorted(Path("dist").glob("*"))
+              if artifact.suffix == ".whl" or artifact.name.endswith(".tar.gz")
+          ]
+          if not artifacts:
+              raise SystemExit("No distribution artifacts were built")
+
+          for artifact in artifacts:
+              if artifact.suffix == ".whl":
+                  with zipfile.ZipFile(artifact) as archive:
+                      names = archive.namelist()
+              else:
+                  with tarfile.open(artifact, "r:gz") as archive:
+                      names = archive.getnames()
+              if not any(
+                  name.endswith("futurebucks/samples/starter_household.yaml")
+                  for name in names
+              ):
+                  missing_samples.append(artifact.name)
+              for name in names:
+                  if forbidden.intersection(PurePosixPath(name).parts):
+                      violations.append(f"{artifact.name}: {name}")
+
+          if violations:
+              raise SystemExit(
+                  "Private/local paths found in distributions:\n" + "\n".join(violations)
+              )
+          if missing_samples:
+              raise SystemExit(
+                  "Bundled starter sample missing from distributions: "
+                  + ", ".join(missing_samples)
+              )
+          print(
+              f"Checked {len(artifacts)} distribution artifacts; "
+              "private paths absent and starter sample present"
+          )
+          PY

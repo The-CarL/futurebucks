@@ -2,7 +2,6 @@
 
 import pytest
 import numpy as np
-from datetime import datetime
 
 from futurebucks.models import (
     Scenario,
@@ -285,7 +284,7 @@ class TestBackwardCompatibility:
     """Tests for backward compatibility with scalar values."""
 
     def test_scalar_values_still_work(self):
-        """Scenarios with scalar values should still work and get default volatility."""
+        """Scalars remain deterministic unless volatility is explicitly configured."""
         scenario = Scenario(
             name="Scalar Test",
             description="Test with scalar values",
@@ -299,7 +298,7 @@ class TestBackwardCompatibility:
                 IncomeSource(
                     name="Job",
                     amount=80000,
-                    growth_rate=0.03,  # Scalar - will get default 2% stddev
+                    growth_rate=0.03,
                 ),
             ],
             assets=[
@@ -307,7 +306,7 @@ class TestBackwardCompatibility:
                     name="Savings",
                     type="taxable",
                     balance=10000,
-                    expected_return=0.05,  # Scalar - will get market_return_stddev
+                    expected_return=0.05,
                 ),
             ],
             expenses=[
@@ -319,7 +318,8 @@ class TestBackwardCompatibility:
             ],
             life_events=[],
             assumptions=Assumptions(
-                inflation_rate=0.025,  # Scalar - will get default 1% stddev
+                inflation_rate=0.025,
+                market_return_stddev=0.0,
             ),
         )
 
@@ -328,7 +328,9 @@ class TestBackwardCompatibility:
 
         assert result.num_simulations == 10
 
-        # Scalar values now get default volatility, so there should be variance
+        # No hidden volatility is injected into scalar assumptions.
         final_snapshot = result.snapshots[-1]
-        assert final_snapshot.net_worth_p10 != final_snapshot.net_worth_p90
-        assert final_snapshot.net_worth_stddev > 0
+        assert final_snapshot.net_worth_p10 == pytest.approx(
+            final_snapshot.net_worth_p90
+        )
+        assert final_snapshot.net_worth_stddev == pytest.approx(0)

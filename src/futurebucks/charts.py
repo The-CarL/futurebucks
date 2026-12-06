@@ -1,5 +1,7 @@
 """Plotly and Altair chart functions for financial visualization."""
 
+from typing import TYPE_CHECKING
+
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import altair as alt
@@ -7,6 +9,13 @@ import pandas as pd
 
 from futurebucks.models import SimulationResult, MonteCarloResult
 import numpy as np
+
+if TYPE_CHECKING:
+    from futurebucks.sensitivity import (
+        SensitivityResult,
+        TornadoResult,
+        WhatIfMatrix,
+    )
 
 
 def format_currency(value: float) -> str:
@@ -155,12 +164,12 @@ def net_worth_chart(
                 )
 
         # Mark FIRE milestone with special annotation
-        if milestones.get("fire_number"):
-            year = milestones["fire_number"]
-            idx = year - years[0]
+        fire_year = milestones.get("fire_number")
+        if fire_year is not None:
+            idx = fire_year - years[0]
             if 0 <= idx < len(net_worth):
                 fig.add_annotation(
-                    x=year,
+                    x=fire_year,
                     y=net_worth[idx],
                     text="FIRE!",
                     showarrow=True,
@@ -208,7 +217,7 @@ def income_expenses_chart(result: SimulationResult) -> go.Figure:
             x=years,
             y=gross_income,
             mode="lines",
-            name="Gross Income",
+            name="Gross Cash Inflow",
             line=dict(width=2, color="#28A745"),
             hovertemplate="$%{y:,.0f}<extra></extra>",
         )
@@ -272,7 +281,7 @@ def asset_allocation_chart(result: SimulationResult) -> go.Figure:
     years = [s.year for s in result.snapshots]
 
     # Get all unique asset names
-    all_assets = set()
+    all_assets: set[str] = set()
     for snapshot in result.snapshots:
         all_assets.update(snapshot.assets.keys())
 
@@ -363,7 +372,7 @@ def tax_breakdown_chart(result: SimulationResult) -> go.Figure:
         go.Bar(
             x=years,
             y=cap_gains,
-            name="Capital Gains",
+            name="Asset Sale / Withdrawal Tax",
             marker_color="#6F42C1",
             hovertemplate="$%{y:,.0f}<extra></extra>",
         )
@@ -530,7 +539,7 @@ def summary_dashboard(result: SimulationResult) -> go.Figure:
     )
 
     # Asset Allocation - simplified for dashboard
-    all_assets = set()
+    all_assets: set[str] = set()
     for snapshot in result.snapshots:
         all_assets.update(snapshot.assets.keys())
 
@@ -689,7 +698,7 @@ def synced_dashboard(
             x=years,
             y=[s.gross_income for s in result.snapshots],
             mode="lines",
-            name="Gross Income",
+            name="Gross Cash Inflow",
             line=dict(width=2, color="#28A745"),
             hovertemplate="Gross: $%{y:,.0f}<extra></extra>",
         ),
@@ -734,7 +743,7 @@ def synced_dashboard(
     )
 
     # Row 3: Asset Allocation (stacked area)
-    all_assets = set()
+    all_assets: set[str] = set()
     for snapshot in result.snapshots:
         all_assets.update(snapshot.assets.keys())
 
@@ -853,7 +862,7 @@ def altair_synced_dashboard(
             "Year": s.year,
             "Age": s.age,
             "Net Worth": s.net_worth,
-            "Gross Income": s.gross_income,
+            "Gross Cash Inflow": s.gross_income,
             "Net Income": s.net_income,
             "Expenses": s.total_expenses,
             "Savings": s.savings,
@@ -871,7 +880,7 @@ def altair_synced_dashboard(
 
     # Get asset columns
     asset_cols = [col for col in df.columns if col not in [
-        "Year", "Age", "Net Worth", "Gross Income", "Net Income",
+        "Year", "Age", "Net Worth", "Gross Cash Inflow", "Net Income",
         "Expenses", "Savings", "Federal Tax", "State Tax", "FICA", "Total Tax"
     ]]
 
@@ -970,7 +979,7 @@ def altair_synced_dashboard(
     # 2. Income & Expenses Chart
     income_df = df.melt(
         id_vars=["Year"],
-        value_vars=["Gross Income", "Net Income", "Expenses", "Savings"],
+        value_vars=["Gross Cash Inflow", "Net Income", "Expenses", "Savings"],
         var_name="Category",
         value_name="Amount",
     )
@@ -979,7 +988,7 @@ def altair_synced_dashboard(
         x=x_axis,
         y=alt.Y("Amount:Q", axis=alt.Axis(format="$,.0f", title="Amount")),
         color=alt.Color("Category:N", scale=alt.Scale(
-            domain=["Gross Income", "Net Income", "Expenses", "Savings"],
+            domain=["Gross Cash Inflow", "Net Income", "Expenses", "Savings"],
             range=["#28A745", "#17A2B8", "#DC3545", "#6F42C1"]
         )),
         strokeDash=alt.condition(
@@ -991,11 +1000,11 @@ def altair_synced_dashboard(
 
     income_points = alt.Chart(df).mark_circle(size=60, opacity=0).encode(
         x=x_axis,
-        y=alt.Y("Gross Income:Q"),
+        y=alt.Y("Gross Cash Inflow:Q"),
         opacity=alt.condition(hover, alt.value(1), alt.value(0)),
         tooltip=[
             alt.Tooltip("Year:Q", format="d"),
-            alt.Tooltip("Gross Income:Q", format="$,.0f"),
+            alt.Tooltip("Gross Cash Inflow:Q", format="$,.0f"),
             alt.Tooltip("Net Income:Q", format="$,.0f"),
             alt.Tooltip("Expenses:Q", format="$,.0f"),
             alt.Tooltip("Savings:Q", format="$,.0f"),
@@ -1414,8 +1423,6 @@ def tornado_chart(
     Returns:
         Plotly figure with tornado chart
     """
-    from futurebucks.sensitivity import TornadoResult  # Avoid circular import
-
     fig = go.Figure()
 
     # Sort by impact (already sorted, but ensure order)
@@ -1526,8 +1533,6 @@ def sensitivity_heatmap(
     Returns:
         Plotly figure with heatmap
     """
-    from futurebucks.sensitivity import WhatIfMatrix  # Avoid circular import
-
     # Build 2D matrix from cells
     n_rows = len(result.variable2_values)
     n_cols = len(result.variable1_values)
@@ -1599,8 +1604,6 @@ def spider_chart(
     Returns:
         Plotly figure with spider chart
     """
-    from futurebucks.sensitivity import SensitivityResult  # Avoid circular import
-
     if not results:
         fig = go.Figure()
         fig.add_annotation(text="No data available", x=0.5, y=0.5, showarrow=False)
@@ -1682,22 +1685,17 @@ def sensitivity_summary_table(
     Returns:
         DataFrame with sensitivity summary
     """
-    from futurebucks.sensitivity import SensitivityResult  # Avoid circular import
-
     data = []
     for r in results:
         if metric_name == "final_net_worth":
-            base_fmt = f"${r.base_result:,.0f}"
             low_fmt = f"${r.low_result:,.0f}"
             high_fmt = f"${r.high_result:,.0f}"
             impact_fmt = f"${r.impact:,.0f}"
         elif metric_name == "fire_year":
-            base_fmt = f"{int(r.base_result)}"
             low_fmt = f"{int(r.low_result)}"
             high_fmt = f"{int(r.high_result)}"
             impact_fmt = f"{r.impact:.1f} years"
         else:
-            base_fmt = f"{r.base_result:.2f}"
             low_fmt = f"{r.low_result:.2f}"
             high_fmt = f"{r.high_result:.2f}"
             impact_fmt = f"{r.impact:.2f}"
@@ -1707,8 +1705,8 @@ def sensitivity_summary_table(
             "Base Value": f"{r.base_value:,.2f}" if r.base_value < 100 else f"{r.base_value:,.0f}",
             "Low (-20%)": r.low_value,
             "High (+20%)": r.high_value,
-            f"Result at Low": low_fmt,
-            f"Result at High": high_fmt,
+            "Result at Low": low_fmt,
+            "Result at High": high_fmt,
             "Impact": impact_fmt,
         })
 

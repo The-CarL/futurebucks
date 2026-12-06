@@ -6,13 +6,13 @@ Provides tools to analyze which input variables most impact final outcomes:
 """
 
 from copy import deepcopy
-from typing import Literal, Callable
+from typing import Any, Literal, Callable
 import logging
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from futurebucks.models import Scenario, Distribution
+from futurebucks.models import Distribution, Scenario, SimulationResult
 from futurebucks.simulation import run_simulation
 
 logger = logging.getLogger(__name__)
@@ -90,15 +90,17 @@ class SensitivityAnalyzer:
             scenario: The base scenario to analyze
         """
         self.scenario = scenario
-        self._base_result = None
+        self._base_result: SimulationResult | None = None
 
-    def _get_base_result(self):
+    def _get_base_result(self) -> SimulationResult:
         """Get or compute the base simulation result."""
         if self._base_result is None:
             self._base_result = run_simulation(self.scenario)
         return self._base_result
 
-    def _get_metric_value(self, result, metric: TargetMetric) -> float:
+    def _get_metric_value(
+        self, result: SimulationResult, metric: TargetMetric
+    ) -> float:
         """Extract the target metric from a simulation result."""
         if metric == "final_net_worth":
             return result.snapshots[-1].net_worth
@@ -220,7 +222,13 @@ class SensitivityAnalyzer:
             return obj.mean
         return 0.0
 
-    def _set_value(self, scenario: Scenario, path: str, value: float, is_distribution: bool):
+    def _set_value(
+        self,
+        scenario: Scenario,
+        path: str,
+        value: float,
+        is_distribution: bool,
+    ) -> None:
         """Set a value in a scenario at the given path.
 
         Handles paths like:
@@ -228,6 +236,19 @@ class SensitivityAnalyzer:
         - 'assumptions.state_tax_rate'
         - 'income_sources[0].amount'
         """
+        if path == "simulation_years":
+            if not np.isfinite(value):
+                raise ValueError("simulation_years must be finite")
+            years = int(round(float(value)))
+            if years < 0:
+                raise ValueError("simulation_years must be non-negative")
+
+            # `simulation_years` is a derived property. Route this virtual
+            # sensitivity input through the writable public horizon field.
+            current_age = scenario.start_year - scenario.person.birth_year
+            scenario.projection_end_age = current_age + years
+            return
+
         import re
 
         # Parse path into parts, handling both dot notation and array indices
@@ -246,7 +267,7 @@ class SensitivityAnalyzer:
             else:
                 parsed_parts.append(part)
 
-        obj = scenario
+        obj: Any = scenario
 
         # Navigate to parent (all parts except the last)
         for part in parsed_parts[:-1]:

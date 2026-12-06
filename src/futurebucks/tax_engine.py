@@ -2,29 +2,35 @@
 
 from dataclasses import dataclass
 
-# 2024 Federal Tax Brackets (Married Filing Jointly)
-FEDERAL_BRACKETS_2024_MFJ = [
-    (23200, 0.10),
-    (94300, 0.12),
-    (201050, 0.22),
-    (383900, 0.24),
-    (487450, 0.32),
-    (731200, 0.35),
+# Tax-year 2026 federal brackets (Married Filing Jointly).
+FEDERAL_BRACKETS_2026_MFJ = [
+    (24800, 0.10),
+    (100800, 0.12),
+    (211400, 0.22),
+    (403550, 0.24),
+    (512450, 0.32),
+    (768700, 0.35),
     (float("inf"), 0.37),
 ]
+# Historical import retained as a compatibility alias.
+FEDERAL_BRACKETS_2024_MFJ = FEDERAL_BRACKETS_2026_MFJ
 
-# Base values for 2024 (used for inflation adjustment)
-BASE_YEAR = 2024
-BASE_STANDARD_DEDUCTION_MFJ = 29200
-BASE_SS_WAGE_CAP = 168600
-BASE_401K_LIMIT = 23000
-BASE_401K_CATCHUP = 7500
-BASE_IRA_LIMIT = 7000
-BASE_IRA_CATCHUP = 1000
-BASE_HSA_LIMIT_FAMILY = 8300
-BASE_ROTH_IRA_INCOME_LIMIT_START = 230000  # MFJ phase-out starts
-BASE_ROTH_IRA_INCOME_LIMIT_END = 240000    # MFJ fully phased out
-BASE_STATE_STANDARD_DEDUCTION_NC = 25500   # NC MFJ standard deduction 2024
+# Published tax-year 2026 policy values. Future years may be projected from
+# this base, but current law is no longer back-cast from a scenario's 2024 CPI.
+BASE_YEAR = 2026
+BASE_STANDARD_DEDUCTION_MFJ = 32200
+BASE_SS_WAGE_CAP = 184500
+BASE_401K_LIMIT = 24500
+BASE_401K_CATCHUP = 8000
+BASE_401K_SUPER_CATCHUP = 11250  # Ages 60-63 under SECURE 2.0
+BASE_IRA_LIMIT = 7500
+BASE_IRA_CATCHUP = 1100
+BASE_HSA_LIMIT_FAMILY = 8750
+BASE_ROTH_IRA_INCOME_LIMIT_START = 242000  # MFJ phase-out starts
+BASE_ROTH_IRA_INCOME_LIMIT_END = 252000    # MFJ fully phased out
+BASE_STATE_STANDARD_DEDUCTION_NC = 25500   # NC MFJ standard deduction 2026
+BASE_LTCG_ZERO_RATE_MAX_MFJ = 98900
+BASE_LTCG_FIFTEEN_RATE_MAX_MFJ = 613700
 
 # FICA rates (these don't change with inflation)
 SOCIAL_SECURITY_RATE = 0.062
@@ -70,13 +76,13 @@ def calculate_federal_tax(
 
     Args:
         taxable_income: Income after deductions
-        brackets: List of (upper_limit, rate) tuples. Uses 2024 MFJ brackets if None.
+        brackets: List of (upper_limit, rate) tuples. Uses 2026 MFJ brackets if None.
 
     Returns:
         Federal tax owed
     """
     if brackets is None:
-        brackets = FEDERAL_BRACKETS_2024_MFJ
+        brackets = FEDERAL_BRACKETS_2026_MFJ
 
     if taxable_income <= 0:
         return 0.0
@@ -118,7 +124,7 @@ def calculate_fica_tax(
 
     Args:
         gross_income: Gross employment income
-        ss_wage_cap: Social Security wage cap (uses base 2024 value if None)
+        ss_wage_cap: Social Security wage cap (uses the current base policy value if None)
 
     Returns:
         Total FICA tax owed
@@ -144,8 +150,8 @@ def calculate_fica_tax(
 def calculate_taxes(
     gross_income: float,
     pre_tax_deductions: float = 0.0,
-    standard_deduction: float = 29200,
-    state_rate: float = 0.0525,
+    standard_deduction: float = BASE_STANDARD_DEDUCTION_MFJ,
+    state_rate: float = 0.0399,
     federal_brackets: list[tuple[float, float]] | None = None,
     ss_wage_cap: float | None = None,
     employment_income: float | None = None,
@@ -158,8 +164,8 @@ def calculate_taxes(
         pre_tax_deductions: 401k, HSA, and other pre-tax deductions
         standard_deduction: Federal standard deduction
         state_rate: State income tax rate
-        federal_brackets: Federal tax brackets (uses 2024 MFJ if None)
-        ss_wage_cap: Social Security wage cap (uses base 2024 value if None)
+        federal_brackets: Federal tax brackets (uses the current base year if None)
+        ss_wage_cap: Social Security wage cap (uses the current base year if None)
         employment_income: Employment income only (for FICA). If None, uses gross_income.
         state_standard_deduction: State standard deduction. If None, uses federal standard_deduction.
 
@@ -196,6 +202,8 @@ def calculate_capital_gains_tax(
     gains: float,
     ordinary_income: float,
     is_long_term: bool = True,
+    zero_rate_max: float = BASE_LTCG_ZERO_RATE_MAX_MFJ,
+    fifteen_rate_max: float = BASE_LTCG_FIFTEEN_RATE_MAX_MFJ,
 ) -> float:
     """Calculate capital gains tax.
 
@@ -203,6 +211,8 @@ def calculate_capital_gains_tax(
         gains: Capital gains amount
         ordinary_income: Ordinary income (affects bracket)
         is_long_term: Whether gains are long-term (held > 1 year)
+        zero_rate_max: Top of the 0% long-term-gain band
+        fifteen_rate_max: Top of the 15% long-term-gain band
 
     Returns:
         Capital gains tax owed
@@ -214,17 +224,16 @@ def calculate_capital_gains_tax(
         # Short-term gains taxed as ordinary income
         return calculate_federal_tax(ordinary_income + gains) - calculate_federal_tax(ordinary_income)
 
-    # 2024 Long-term capital gains brackets (MFJ)
-    total_income = ordinary_income + gains
+    # Tax-year 2026 long-term capital-gain stacking thresholds for MFJ.
+    # `ordinary_income` is ordinary taxable income after deductions.
+    zero_rate_room = max(0.0, zero_rate_max - ordinary_income)
+    gains_at_zero = min(gains, zero_rate_room)
+    remaining = gains - gains_at_zero
 
-    if total_income <= 94050:
-        return 0.0
-    elif total_income <= 583750:
-        # 15% bracket
-        taxable_at_15 = min(gains, total_income - 94050)
-        return taxable_at_15 * 0.15
-    else:
-        # 20% bracket (simplified)
-        taxable_at_15 = max(0, 583750 - 94050 - ordinary_income)
-        taxable_at_20 = gains - taxable_at_15
-        return taxable_at_15 * 0.15 + taxable_at_20 * 0.20
+    income_after_zero = ordinary_income + gains_at_zero
+    fifteen_rate_room = max(
+        0.0, fifteen_rate_max - income_after_zero
+    )
+    gains_at_fifteen = min(remaining, fifteen_rate_room)
+    gains_at_twenty = max(0.0, remaining - gains_at_fifteen)
+    return gains_at_fifteen * 0.15 + gains_at_twenty * 0.20
