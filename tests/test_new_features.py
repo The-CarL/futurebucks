@@ -407,8 +407,7 @@ class TestSensitivityAnalyzer:
         )
 
         assert result.metric_name == "fire_year"
-        # Base value should be a year or large number if not achieved
-        assert result.base_value >= datetime.now().year
+        assert result.base_value == run_simulation(basic_scenario).milestones["fire_number"]
 
 
 class TestConservativeDefaults:

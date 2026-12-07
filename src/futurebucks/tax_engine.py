@@ -2,35 +2,24 @@
 
 from dataclasses import dataclass
 
-# Tax-year 2026 federal brackets (Married Filing Jointly).
-FEDERAL_BRACKETS_2026_MFJ = [
-    (24800, 0.10),
-    (100800, 0.12),
-    (211400, 0.22),
-    (403550, 0.24),
-    (512450, 0.32),
-    (768700, 0.35),
-    (float("inf"), 0.37),
-]
-# Historical import retained as a compatibility alias.
-FEDERAL_BRACKETS_2024_MFJ = FEDERAL_BRACKETS_2026_MFJ
+from futurebucks.policy import POLICY, federal_brackets
 
-# Published tax-year 2026 policy values. Future years may be projected from
-# this base, but current law is no longer back-cast from a scenario's 2024 CPI.
+# Public defaults continue to describe the original joint 2026 baseline.
 BASE_YEAR = 2026
-BASE_STANDARD_DEDUCTION_MFJ = 32200
-BASE_SS_WAGE_CAP = 184500
-BASE_401K_LIMIT = 24500
-BASE_401K_CATCHUP = 8000
-BASE_401K_SUPER_CATCHUP = 11250  # Ages 60-63 under SECURE 2.0
-BASE_IRA_LIMIT = 7500
-BASE_IRA_CATCHUP = 1100
-BASE_HSA_LIMIT_FAMILY = 8750
-BASE_ROTH_IRA_INCOME_LIMIT_START = 242000  # MFJ phase-out starts
-BASE_ROTH_IRA_INCOME_LIMIT_END = 252000    # MFJ fully phased out
-BASE_STATE_STANDARD_DEDUCTION_NC = 25500   # NC MFJ standard deduction 2026
-BASE_LTCG_ZERO_RATE_MAX_MFJ = 98900
-BASE_LTCG_FIFTEEN_RATE_MAX_MFJ = 613700
+_BASE = POLICY[BASE_YEAR]
+FEDERAL_BRACKETS_2026_MFJ = federal_brackets(_BASE.married_joint)
+FEDERAL_BRACKETS_2024_MFJ = FEDERAL_BRACKETS_2026_MFJ  # Historical import alias
+BASE_STANDARD_DEDUCTION_MFJ = _BASE.married_joint.standard_deduction
+BASE_SS_WAGE_CAP = _BASE.ss_wage_cap
+BASE_401K_LIMIT = _BASE.limit_401k
+BASE_401K_CATCHUP = _BASE.catchup_401k
+BASE_401K_SUPER_CATCHUP = _BASE.enhanced_catchup_401k
+BASE_IRA_LIMIT = _BASE.limit_ira
+BASE_IRA_CATCHUP = _BASE.catchup_ira
+BASE_HSA_LIMIT_FAMILY = _BASE.hsa_family
+BASE_ROTH_IRA_INCOME_LIMIT_START, BASE_ROTH_IRA_INCOME_LIMIT_END = _BASE.married_joint.roth_phaseout
+BASE_STATE_STANDARD_DEDUCTION_NC = 25_500
+BASE_LTCG_ZERO_RATE_MAX_MFJ, BASE_LTCG_FIFTEEN_RATE_MAX_MFJ = _BASE.married_joint.capital_gains_limits
 
 # FICA rates (these don't change with inflation)
 SOCIAL_SECURITY_RATE = 0.062

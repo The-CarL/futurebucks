@@ -1,0 +1,89 @@
+.plan-nav{display:flex;flex-wrap:wrap;gap:2px 10px;border-bottom:1px solid #bdcdbf;margin-top:12px}
+.plan-nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;color:#52695b;font-weight:600;font-size:.91rem;padding:8px 6px}
+.plan-nav button:hover,.plan-nav button[aria-current]{color:#164f3d;background:#eaf0e7;border-bottom-color:#32694f}
+.plan-toolbar .compare-action{margin-left:auto;background:var(--forest);color:white}
+.work-panel{padding:clamp(16px,2.4vw,32px)}
+.work-heading,.cash-inspect{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.work-panel h2{font-size:clamp(1.6rem,2.7vw,2.15rem);letter-spacing:-.04em;line-height:1.15}
+.work-panel h3{font-size:1rem;margin:15px 0 6px}
+.work-heading p,.work-panel caption{color:var(--muted);font-size:.88rem}
+.work-panel button.primary{margin-block:6px}
+.planning-plot{height:clamp(230px,24vw,320px);width:100%;min-width:0}
+.cash-legend,.year-actions{display:flex;gap:5px 16px;flex-wrap:wrap;align-items:center;margin:6px 0 18px}
+.cash-legend span{display:inline-flex;gap:5px;align-items:center;font-size:.81rem;color:#445d50}
+.cash-legend i{width:11px;height:9px;border-radius:2px}
+.cash-inspect{border-top:1px solid var(--line);padding-top:18px;justify-content:flex-start}
+.cash-inspect label{margin-left:auto}
+.cash-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:14px 28px}
+.cash-breakdown,.goal-funding{min-width:0;border-top:1px solid var(--line);padding-top:2px}
+.cash-breakdown dl>div{display:flex;align-items:baseline;justify-content:space-between;gap:12px;font-size:.87rem;padding:4px 0}
+.cash-breakdown dd{margin:0;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cash-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));background:#eef3eb;border-radius:8px;margin:10px 0 15px;padding:12px;gap:12px}
+.cash-facts div{display:grid}.cash-facts span{color:var(--muted);font-size:.81rem}.cash-facts strong{font-size:1.3rem;font-family:"DM Serif Text",Georgia,serif;color:var(--forest)}
+.balance-form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:7px 0 15px}
+.year-actions{margin:9px 0;gap:8px}.year-actions button,.cash-inspect button{font-size:.84rem}.year-readout small{display:block;font-size:.76rem;margin-top:3px}
+.work-panel .table-scroll{overflow:auto}.work-panel caption{text-align:left;padding:8px 0}
+@media(max-width:700px){.plan-nav{gap:1px 4px;margin-top:8px}.plan-nav button{font-size:.8rem;padding:5px 6px}.plan-toolbar .compare-action{align-self:end;font-size:.82rem}.cash-inspect{justify-content:space-between}.cash-inspect label{margin-left:0}}
+.cash-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin:10px 0}
+.cash-controls>button{font-size:.8rem;min-height:34px}
+.progress-window{width:fit-content;margin:10px 0}
+.planner-title{padding-bottom:16px}
+.saved-note{color:var(--forest);margin:0;font-size:.9rem}
+.budget-warning{border-left:4px solid #a46530;background:#fbf2e8;padding:12px 14px;margin:12px 0}
+.budget-warning p{font-size:.9rem}
+.budget-warning button{margin-top:6px}
+.table-scroll:focus-visible{outline:2px solid var(--forest);outline-offset:2px}
+@media(max-width:520px){
+  .planner-title h1{font-size:1.8rem}
+  .planner-title{padding:13px 0 9px}
+  .plan-toolbar{display:grid;grid-template-columns:1fr auto;gap:5px 10px}
+  .plan-toolbar .scenario-field{grid-column:1/-1}
+  .plan-toolbar .compare-action{margin-left:0;justify-self:end}
+  .plan-toolbar .baseline-action{justify-self:start;font-size:.82rem}
+  .plan-nav{display:grid;grid-template-columns:1fr 1.25fr 1.15fr;gap:0}
+  .plan-nav button{font-size:.76rem;line-height:1.15;min-height:32px;padding:4px 2px}
+  .year-readout{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:6px}
+  .year-readout label{min-width:0;font-size:.72rem}
+  .year-readout select{width:100%;max-width:114px;font-size:.78rem}
+  .outlook-facts{grid-template-columns:1fr;gap:0;padding:4px 8px}
+  .outlook-facts>div{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-start;
+    gap:2px 6px;border:0;padding:3px 0}
+  .outlook-facts>div+div{border-top:1px solid #dce5d7;border-left:none}
+  .outlook-facts div>span{margin-right:auto}
+  .outlook-facts .fact-year,.outlook-facts .fact-word,.outlook-facts strong{font-size:1rem}
+}
+
+.cash-chart{display:grid;grid-template-columns:minmax(0,1fr) minmax(238px,27%);gap:clamp(12px,2vw,26px);align-items:start;margin:12px 0 18px}
+.cash-chart-main,.cash-plot-wrap{min-width:0}
+.cash-plot-wrap{position:relative}
+.cash-chart-main .cash-legend{margin:4px 0 0;gap:4px 12px}
+.cash-chart .planning-plot{height:clamp(230px,22vw,300px)}
+.cash-year-surface{position:absolute;cursor:crosshair;touch-action:pan-y pinch-zoom}
+.cash-year-surface:focus-visible{outline:2px solid var(--forest);outline-offset:3px}
+.cash-selected-line,.cash-preview-column{position:absolute;top:0;bottom:0;pointer-events:none;transform:translateX(-50%)}
+.cash-selected-line{width:0;border-left:2px dashed #364e41}
+.cash-selected-line span{position:absolute;bottom:100%;left:-1px;transform:translateX(-50%);padding:0 4px;background:#e8eee5;color:#2c493b;border-radius:3px;font-size:.7rem;font-weight:600;line-height:1.4}
+.cash-preview-column{background:rgba(41,61,50,.11);border-inline:1px solid #718879}
+.cash-chart-details{padding:14px 16px;background:#f2f5ef;border:1px solid #d6e0d3;border-radius:8px;color:#213c30}
+.cash-chart-details h3{font-family:"DM Serif Text",Georgia,serif;margin:0;font-size:1.38rem;line-height:1.15}
+.cash-chart-year{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.cash-year-step{display:none}
+.cash-chart-unit,.cash-chart-tip{font-size:.78rem;color:#435b4e;line-height:1.4}
+.cash-chart-unit{margin-top:2px}.cash-chart-tip{padding-top:8px;border-top:1px solid #d5dfd2}
+.cash-chart-details dl{margin:12px 0 8px}
+.cash-chart-details dl>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:baseline;padding:4px 0;font-size:.82rem;line-height:1.35}
+.cash-chart-details dt{display:grid;grid-template-columns:8px minmax(0,1fr);align-items:baseline;gap:6px}
+.cash-chart-details i{display:block;width:8px;height:8px;border-radius:2px}
+.cash-chart-details dd{margin:0;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
+.cash-chart-details .hint{margin:10px 0}
+.cash-shortfall{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;border-left:3px solid #a46734;background:#fbf1e5;padding:8px 12px;margin:12px 0;color:#71431e;font-size:.85rem}
+.cash-shortfall button{margin-left:auto;padding:2px 0;min-height:24px;color:inherit;border:0;border-radius:0;text-decoration:underline;text-underline-offset:3px;background:none;font-weight:600}
+@media(max-width:820px){.cash-chart{grid-template-columns:minmax(0,1fr);gap:12px}.cash-chart-details{padding:12px 14px}.cash-chart-main .cash-legend{row-gap:2px}}
+@media(max-width:820px),(pointer:coarse){
+  .cash-year-step{display:flex;gap:4px}
+  .cash-year-step button{font-size:1.2rem;line-height:1;min-width:40px;min-height:40px}
+}
+@media(max-width:520px){
+  .plan-toolbar .horizon{display:block;align-self:center;font-size:.75rem}
+  .plan-toolbar:has(.baseline-action) .horizon{grid-column:1/-1}
+}

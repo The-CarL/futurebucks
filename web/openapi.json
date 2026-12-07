@@ -1,0 +1,4345 @@
+{
+  "components": {
+    "schemas": {
+      "AnnualCashFlow": {
+        "properties": {
+          "contributions": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Contributions",
+            "type": "object"
+          },
+          "goal_funding": {
+            "items": {
+              "$ref": "#/components/schemas/GoalFunding"
+            },
+            "title": "Goal Funding",
+            "type": "array"
+          },
+          "healthcare": {
+            "title": "Healthcare",
+            "type": "number"
+          },
+          "income": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Income",
+            "type": "object"
+          },
+          "loans": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LoanYear"
+            },
+            "title": "Loans",
+            "type": "object"
+          },
+          "new_shortfall": {
+            "title": "New Shortfall",
+            "type": "number"
+          },
+          "required_distributions": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Required Distributions",
+            "type": "object"
+          },
+          "shortfall_repaid": {
+            "title": "Shortfall Repaid",
+            "type": "number"
+          },
+          "spending": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Spending",
+            "type": "object"
+          },
+          "taxes": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Taxes",
+            "type": "object"
+          },
+          "withdrawals": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Withdrawals",
+            "type": "object"
+          }
+        },
+        "required": [
+          "goal_funding",
+          "income",
+          "spending",
+          "healthcare",
+          "loans",
+          "taxes",
+          "contributions",
+          "withdrawals",
+          "required_distributions",
+          "new_shortfall",
+          "shortfall_repaid"
+        ],
+        "title": "AnnualCashFlow",
+        "type": "object"
+      },
+      "AssetInput": {
+        "properties": {
+          "mean": {
+            "title": "Mean",
+            "type": "number"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mean"
+        ],
+        "title": "AssetInput",
+        "type": "object"
+      },
+      "AssetReturnChange": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_name": {
+            "minLength": 1,
+            "title": "Asset Name",
+            "type": "string"
+          },
+          "kind": {
+            "const": "asset_return",
+            "default": "asset_return",
+            "title": "Kind",
+            "type": "string"
+          },
+          "mean": {
+            "description": "Alternative average annual return as a decimal.",
+            "exclusiveMinimum": -1.0,
+            "title": "Mean",
+            "type": "number"
+          }
+        },
+        "required": [
+          "asset_name",
+          "mean"
+        ],
+        "title": "AssetReturnChange",
+        "type": "object"
+      },
+      "AssumptionChange": {
+        "properties": {
+          "after": {
+            "title": "After"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "change": {
+            "title": "Change",
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "change"
+        ],
+        "title": "AssumptionChange",
+        "type": "object"
+      },
+      "Axis": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "default": 5,
+            "maximum": 9.0,
+            "minimum": 2.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "high": {
+            "title": "High",
+            "type": "number"
+          },
+          "low": {
+            "title": "Low",
+            "type": "number"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "low",
+          "high"
+        ],
+        "title": "Axis",
+        "type": "object"
+      },
+      "BalanceObservation": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date",
+            "title": "As Of",
+            "type": "string"
+          },
+          "assets": {
+            "minimum": 0.0,
+            "title": "Assets",
+            "type": "number"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "liabilities": {
+            "minimum": 0.0,
+            "title": "Liabilities",
+            "type": "number"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "as_of",
+          "assets",
+          "liabilities"
+        ],
+        "title": "BalanceObservation",
+        "type": "object"
+      },
+      "BaselinePlan": {
+        "properties": {
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          }
+        },
+        "required": [
+          "filename"
+        ],
+        "title": "BaselinePlan",
+        "type": "object"
+      },
+      "CorrectBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date",
+            "title": "As Of",
+            "type": "string"
+          },
+          "assets": {
+            "minimum": 0.0,
+            "title": "Assets",
+            "type": "number"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "liabilities": {
+            "minimum": 0.0,
+            "title": "Liabilities",
+            "type": "number"
+          },
+          "previous_as_of": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous As Of"
+          },
+          "previous_assets": {
+            "minimum": 0.0,
+            "title": "Previous Assets",
+            "type": "number"
+          },
+          "previous_liabilities": {
+            "minimum": 0.0,
+            "title": "Previous Liabilities",
+            "type": "number"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "as_of",
+          "assets",
+          "liabilities",
+          "previous_assets",
+          "previous_liabilities"
+        ],
+        "title": "CorrectBalance",
+        "type": "object"
+      },
+      "Distribution": {
+        "additionalProperties": false,
+        "description": "A distribution for stochastic parameters.\n\nSupports multiple distribution types:\n- normal: Standard normal distribution (default)\n- lognormal: Lognormal distribution (good for returns, always positive)\n- uniform: Uniform distribution between min and max",
+        "properties": {
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum value (for uniform)",
+            "title": "Max"
+          },
+          "mean": {
+            "title": "Mean",
+            "type": "number"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Minimum value (for uniform)",
+            "title": "Min"
+          },
+          "stddev": {
+            "default": 0.0,
+            "minimum": 0.0,
+            "title": "Stddev",
+            "type": "number"
+          },
+          "type": {
+            "default": "normal",
+            "enum": [
+              "normal",
+              "lognormal",
+              "uniform"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mean"
+        ],
+        "title": "Distribution",
+        "type": "object"
+      },
+      "EquityDelay": {
+        "additionalProperties": false,
+        "properties": {
+          "event_indices": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Event Indices",
+            "type": "array"
+          },
+          "kind": {
+            "const": "equity_delay",
+            "default": "equity_delay",
+            "title": "Kind",
+            "type": "string"
+          },
+          "years": {
+            "minimum": 1.0,
+            "title": "Years",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_indices",
+          "years"
+        ],
+        "title": "EquityDelay",
+        "type": "object"
+      },
+      "EquityEvent": {
+        "properties": {
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "liquidity_year": {
+            "title": "Liquidity Year",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "year",
+          "liquidity_year"
+        ],
+        "title": "EquityEvent",
+        "type": "object"
+      },
+      "ExperimentOptions": {
+        "properties": {
+          "assumptions": {
+            "$ref": "#/components/schemas/SimulationAssumptions"
+          },
+          "retirement_year": {
+            "title": "Retirement Year",
+            "type": "integer"
+          },
+          "variables": {
+            "items": {
+              "$ref": "#/components/schemas/Variable"
+            },
+            "title": "Variables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "variables",
+          "retirement_year",
+          "assumptions"
+        ],
+        "title": "ExperimentOptions",
+        "type": "object"
+      },
+      "ForecastPoint": {
+        "properties": {
+          "net_worth": {
+            "title": "Net Worth",
+            "type": "number"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "net_worth"
+        ],
+        "title": "ForecastPoint",
+        "type": "object"
+      },
+      "FreezeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision"
+        ],
+        "title": "FreezeRequest",
+        "type": "object"
+      },
+      "FrozenForecast": {
+        "properties": {
+          "captured_at": {
+            "format": "date-time",
+            "title": "Captured At",
+            "type": "string"
+          },
+          "engine_revision": {
+            "title": "Engine Revision",
+            "type": "string"
+          },
+          "projection": {
+            "items": {
+              "$ref": "#/components/schemas/ForecastPoint"
+            },
+            "title": "Projection",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "scenario_name": {
+            "title": "Scenario Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "captured_at",
+          "scenario_name",
+          "revision",
+          "engine_revision",
+          "projection"
+        ],
+        "title": "FrozenForecast",
+        "type": "object"
+      },
+      "GoalFunding": {
+        "description": "Annual goal cost and sources, net of any tax on designated account sales.",
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "from_account": {
+            "default": 0.0,
+            "title": "From Account",
+            "type": "number"
+          },
+          "from_household": {
+            "default": 0.0,
+            "title": "From Household",
+            "type": "number"
+          },
+          "gap_financing": {
+            "default": 0.0,
+            "title": "Gap Financing",
+            "type": "number"
+          },
+          "kind": {
+            "default": "expense",
+            "enum": [
+              "expense",
+              "purchase"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "planned_financing": {
+            "default": 0.0,
+            "title": "Planned Financing",
+            "type": "number"
+          },
+          "source_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Account"
+          },
+          "source_gap": {
+            "default": 0.0,
+            "title": "Source Gap",
+            "type": "number"
+          },
+          "unfunded": {
+            "default": 0.0,
+            "title": "Unfunded",
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "cost"
+        ],
+        "title": "GoalFunding",
+        "type": "object"
+      },
+      "GoalReport": {
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "years": {
+            "items": {
+              "$ref": "#/components/schemas/GoalYear"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "years"
+        ],
+        "title": "GoalReport",
+        "type": "object"
+      },
+      "GoalYear": {
+        "properties": {
+          "goals": {
+            "items": {
+              "$ref": "#/components/schemas/GoalFunding"
+            },
+            "title": "Goals",
+            "type": "array"
+          },
+          "loans": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LoanYear"
+            },
+            "title": "Loans",
+            "type": "object"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "goals",
+          "loans"
+        ],
+        "title": "GoalYear",
+        "type": "object"
+      },
+      "GridExperiment": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "metric": {
+            "default": "final_real_net_worth",
+            "enum": [
+              "final_net_worth",
+              "final_real_net_worth",
+              "peak_real_shortfall",
+              "fire_year",
+              "final_savings_rate"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "x": {
+            "$ref": "#/components/schemas/Axis"
+          },
+          "y": {
+            "$ref": "#/components/schemas/Axis"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision",
+          "x",
+          "y"
+        ],
+        "title": "GridExperiment",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthAmounts": {
+        "properties": {
+          "bridge_capital": {
+            "description": "Accessible capital after estimated liquidation taxes and shortfall debt.",
+            "title": "Bridge Capital",
+            "type": "number"
+          },
+          "fire_capital": {
+            "description": "Post-tax eligible investable capital.",
+            "title": "Fire Capital",
+            "type": "number"
+          },
+          "fire_target": {
+            "description": "25\u00d7 the annual FIRE spending reference; staged-access rules also apply.",
+            "title": "Fire Target",
+            "type": "number"
+          },
+          "income": {
+            "description": "Gross household cash income, excluding required distributions and direct asset deposits.",
+            "title": "Income",
+            "type": "number"
+          },
+          "required_distributions": {
+            "description": "Required distributions already included in retirement withdrawals.",
+            "title": "Required Distributions",
+            "type": "number"
+          },
+          "retirement_withdrawals": {
+            "description": "Portion of withdrawals from retirement accounts and HSAs.",
+            "title": "Retirement Withdrawals",
+            "type": "number"
+          },
+          "spending": {
+            "description": "Cash expenses including debt service. Taxes are shown separately.",
+            "title": "Spending",
+            "type": "number"
+          },
+          "taxes": {
+            "title": "Taxes",
+            "type": "number"
+          },
+          "withdrawals": {
+            "description": "Gross account withdrawals, including required distributions and HSA draws.",
+            "title": "Withdrawals",
+            "type": "number"
+          },
+          "withdrawals_by_account": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Gross withdrawals by account on the deterministic projection.",
+            "title": "Withdrawals By Account"
+          }
+        },
+        "required": [
+          "withdrawals",
+          "retirement_withdrawals",
+          "required_distributions",
+          "fire_capital",
+          "fire_target",
+          "bridge_capital",
+          "income",
+          "spending",
+          "taxes"
+        ],
+        "title": "HealthAmounts",
+        "type": "object"
+      },
+      "HealthYear": {
+        "properties": {
+          "drawing_paths": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Completed paths with a positive gross portfolio withdrawal in this year.",
+            "title": "Drawing Paths"
+          },
+          "nominal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthAmounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "real": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HealthAmounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "nominal",
+          "real"
+        ],
+        "title": "HealthYear",
+        "type": "object"
+      },
+      "LoanYear": {
+        "properties": {
+          "borrowed": {
+            "default": 0.0,
+            "title": "Borrowed",
+            "type": "number"
+          },
+          "closing_balance": {
+            "title": "Closing Balance",
+            "type": "number"
+          },
+          "interest_paid": {
+            "default": 0.0,
+            "title": "Interest Paid",
+            "type": "number"
+          },
+          "opening_balance": {
+            "title": "Opening Balance",
+            "type": "number"
+          },
+          "principal_paid": {
+            "default": 0.0,
+            "title": "Principal Paid",
+            "type": "number"
+          }
+        },
+        "required": [
+          "opening_balance",
+          "closing_balance"
+        ],
+        "title": "LoanYear",
+        "type": "object"
+      },
+      "MarketStress": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "retirement_drop",
+              "persistent_drag"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "magnitude": {
+            "description": "Loss or annual percentage-point reduction, as a positive decimal.",
+            "exclusiveMinimum": 0.0,
+            "maximum": 1.0,
+            "title": "Magnitude",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "magnitude"
+        ],
+        "title": "MarketStress",
+        "type": "object"
+      },
+      "MonteCarloLoanYear": {
+        "description": "Annual gap-loan activity across paths that completed the projection.",
+        "properties": {
+          "mean_closing_balance": {
+            "title": "Mean Closing Balance",
+            "type": "number"
+          },
+          "mean_interest_paid": {
+            "title": "Mean Interest Paid",
+            "type": "number"
+          },
+          "mean_principal_paid": {
+            "title": "Mean Principal Paid",
+            "type": "number"
+          },
+          "median_balance_among_outstanding": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Balance Among Outstanding"
+          },
+          "median_new_principal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median New Principal"
+          },
+          "originated_paths": {
+            "title": "Originated Paths",
+            "type": "integer"
+          },
+          "paths_with_closing_balance": {
+            "title": "Paths With Closing Balance",
+            "type": "integer"
+          },
+          "share_with_closing_balance": {
+            "title": "Share With Closing Balance",
+            "type": "number"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "originated_paths",
+          "median_new_principal",
+          "paths_with_closing_balance",
+          "share_with_closing_balance",
+          "median_balance_among_outstanding",
+          "mean_closing_balance",
+          "mean_principal_paid",
+          "mean_interest_paid"
+        ],
+        "title": "MonteCarloLoanYear",
+        "type": "object"
+      },
+      "PercentileBand": {
+        "properties": {
+          "p10": {
+            "title": "P10",
+            "type": "number"
+          },
+          "p50": {
+            "title": "P50",
+            "type": "number"
+          },
+          "p90": {
+            "title": "P90",
+            "type": "number"
+          }
+        },
+        "required": [
+          "p10",
+          "p50",
+          "p90"
+        ],
+        "title": "PercentileBand",
+        "type": "object"
+      },
+      "PlanChoice": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename"
+        ],
+        "title": "PlanChoice",
+        "type": "object"
+      },
+      "PlanDifferences": {
+        "properties": {
+          "alternative_revision": {
+            "title": "Alternative Revision",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/AssumptionChange"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "input_basis": {
+            "default": "effective",
+            "enum": [
+              "effective",
+              "saved_fields"
+            ],
+            "title": "Input Basis",
+            "type": "string"
+          },
+          "original_revision": {
+            "title": "Original Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "original_revision",
+          "alternative_revision",
+          "changes"
+        ],
+        "title": "PlanDifferences",
+        "type": "object"
+      },
+      "PlanDocument": {
+        "properties": {
+          "document": {
+            "additionalProperties": true,
+            "title": "Document",
+            "type": "object"
+          },
+          "effective": {
+            "additionalProperties": true,
+            "title": "Effective",
+            "type": "object"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision",
+          "document",
+          "effective"
+        ],
+        "title": "PlanDocument",
+        "type": "object"
+      },
+      "PlanProjection": {
+        "properties": {
+          "attempted": {
+            "title": "Attempted",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "funding_findings": {
+            "items": {
+              "$ref": "#/components/schemas/PurchaseFundingFailure"
+            },
+            "title": "Funding Findings",
+            "type": "array"
+          },
+          "gap_loan_history": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/MonteCarloLoanYear"
+              },
+              "type": "array"
+            },
+            "title": "Gap Loan History",
+            "type": "object"
+          },
+          "health": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectionHealth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "risk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShortfallRisk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "integer"
+          },
+          "years": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectionYear"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "attempted",
+          "completed",
+          "stopped",
+          "years",
+          "funding_findings",
+          "gap_loan_history"
+        ],
+        "title": "PlanProjection",
+        "type": "object"
+      },
+      "PlanVersion": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision"
+        ],
+        "title": "PlanVersion",
+        "type": "object"
+      },
+      "PlannerResult": {
+        "properties": {
+          "base_year": {
+            "title": "Base Year",
+            "type": "integer"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/PlanProjection"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seed",
+          "base_year",
+          "baseline",
+          "comparison"
+        ],
+        "title": "PlannerResult",
+        "type": "object"
+      },
+      "PreviewResult": {
+        "properties": {
+          "base_year": {
+            "title": "Base Year",
+            "type": "integer"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseFundingFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "health": {
+            "$ref": "#/components/schemas/ProjectionHealth"
+          },
+          "purchase_findings": {
+            "items": {
+              "$ref": "#/components/schemas/PurchaseFundingFailure"
+            },
+            "title": "Purchase Findings",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "years": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewYear"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "base_year",
+          "years",
+          "failure",
+          "purchase_findings",
+          "health"
+        ],
+        "title": "PreviewResult",
+        "type": "object"
+      },
+      "PreviewYear": {
+        "properties": {
+          "cash_flow": {
+            "$ref": "#/components/schemas/AnnualCashFlow"
+          },
+          "nominal": {
+            "title": "Nominal",
+            "type": "number"
+          },
+          "price_index": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Index"
+          },
+          "real": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Real"
+          },
+          "reconciliation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/YearReconciliation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "nominal",
+          "real",
+          "price_index",
+          "reconciliation",
+          "cash_flow"
+        ],
+        "title": "PreviewYear",
+        "type": "object"
+      },
+      "ProgressRecord": {
+        "properties": {
+          "forecast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenForecast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/BalanceObservation"
+            },
+            "title": "Observations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "forecast",
+          "observations"
+        ],
+        "title": "ProgressRecord",
+        "type": "object"
+      },
+      "ProjectionHealth": {
+        "properties": {
+          "attempted": {
+            "title": "Attempted",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "drawing_paths": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Completed paths that made a positive gross portfolio withdrawal at least once.",
+            "title": "Drawing Paths"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "fire_by_retirement_paths": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Completers that first passed by the primary target retirement year, when covered.",
+            "title": "Fire By Retirement Paths"
+          },
+          "fire_reached_paths": {
+            "title": "Fire Reached Paths",
+            "type": "integer"
+          },
+          "fire_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First pass of the bridge and 4% screen, or median first-pass year among paths that reached it.",
+            "title": "Fire Year"
+          },
+          "first_draw_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First withdrawal year, or median first withdrawal year among completed paths that ever drew.",
+            "title": "First Draw Year"
+          },
+          "funded_paths": {
+            "description": "Attempts completing the full horizon without unfunded spending.",
+            "title": "Funded Paths",
+            "type": "integer"
+          },
+          "lifetime_year": {
+            "description": "Last modeled life-expectancy year across all household members.",
+            "title": "Lifetime Year",
+            "type": "integer"
+          },
+          "primary_birth_year": {
+            "title": "Primary Birth Year",
+            "type": "integer"
+          },
+          "primary_name": {
+            "title": "Primary Name",
+            "type": "string"
+          },
+          "primary_retirement_year": {
+            "description": "Year the primary person reaches their configured target retirement age.",
+            "title": "Primary Retirement Year",
+            "type": "integer"
+          },
+          "projection_end_year": {
+            "description": "Last year covered by this run, including any horizon override.",
+            "title": "Projection End Year",
+            "type": "integer"
+          },
+          "years": {
+            "description": "Actual values for one deterministic projection or means across completed simulation paths.",
+            "items": {
+              "$ref": "#/components/schemas/HealthYear"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events",
+          "years",
+          "primary_name",
+          "primary_birth_year",
+          "primary_retirement_year",
+          "lifetime_year",
+          "projection_end_year",
+          "fire_year",
+          "fire_reached_paths",
+          "fire_by_retirement_paths",
+          "funded_paths",
+          "completed",
+          "attempted"
+        ],
+        "title": "ProjectionHealth",
+        "type": "object"
+      },
+      "ProjectionYear": {
+        "properties": {
+          "nominal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PercentileBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "real": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PercentileBand"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shortfall_paths": {
+            "description": "Full-horizon completers with a spending shortfall by this year.",
+            "title": "Shortfall Paths",
+            "type": "integer"
+          },
+          "stopped_this_year": {
+            "description": "Attempted paths first stopped by a purchase in this year.",
+            "title": "Stopped This Year",
+            "type": "integer"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "nominal",
+          "real",
+          "shortfall_paths",
+          "stopped_this_year"
+        ],
+        "title": "ProjectionYear",
+        "type": "object"
+      },
+      "PurchaseDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "remove",
+              "finance"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "annual_rate": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annual Rate"
+          },
+          "event_index": {
+            "minimum": 0.0,
+            "title": "Event Index",
+            "type": "integer"
+          },
+          "loan_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loan Name"
+          },
+          "term_months": {
+            "anyOf": [
+              {
+                "maximum": 1200.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Months"
+          }
+        },
+        "required": [
+          "event_index",
+          "action"
+        ],
+        "title": "PurchaseDecision",
+        "type": "object"
+      },
+      "PurchaseFundingFailure": {
+        "description": "Funding outcome for an event. Amounts summarize affected paths.",
+        "properties": {
+          "action": {
+            "default": "stop",
+            "title": "Action",
+            "type": "string"
+          },
+          "available": {
+            "title": "Available",
+            "type": "number"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "event_index": {
+            "title": "Event Index",
+            "type": "integer"
+          },
+          "event_name": {
+            "title": "Event Name",
+            "type": "string"
+          },
+          "loan_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loan Name"
+          },
+          "median_funding_gap": {
+            "minimum": 0.0,
+            "title": "Median Funding Gap",
+            "type": "number"
+          },
+          "month": {
+            "title": "Month",
+            "type": "integer"
+          },
+          "path_count": {
+            "minimum": 1.0,
+            "title": "Path Count",
+            "type": "integer"
+          },
+          "required": {
+            "title": "Required",
+            "type": "number"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "event_index",
+          "event_name",
+          "year",
+          "month",
+          "cost",
+          "required",
+          "available",
+          "path_count",
+          "median_funding_gap"
+        ],
+        "title": "PurchaseFundingFailure",
+        "type": "object"
+      },
+      "RankedExperiment": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "metric": {
+            "default": "final_real_net_worth",
+            "enum": [
+              "final_net_worth",
+              "final_real_net_worth",
+              "peak_real_shortfall",
+              "fire_year",
+              "final_savings_rate"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "variation": {
+            "default": 0.2,
+            "exclusiveMinimum": 0.0,
+            "maximum": 0.5,
+            "title": "Variation",
+            "type": "number"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision"
+        ],
+        "title": "RankedExperiment",
+        "type": "object"
+      },
+      "ResolvePreviewPurchase": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/PurchaseDecision"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision",
+          "decision"
+        ],
+        "title": "ResolvePreviewPurchase",
+        "type": "object"
+      },
+      "RunDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "asset_return": "#/components/schemas/AssetReturnChange",
+                    "equity_delay": "#/components/schemas/EquityDelay"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AssetReturnChange"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EquityDelay"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "engine_revision": {
+            "title": "Engine Revision",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "paths": {
+            "maximum": 100000.0,
+            "minimum": 10.0,
+            "title": "Paths",
+            "type": "integer"
+          },
+          "progress": {
+            "title": "Progress",
+            "type": "integer"
+          },
+          "purchase_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlannerResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "scenario_name": {
+            "title": "Scenario Name",
+            "type": "string"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "paths",
+          "seed",
+          "revision",
+          "id",
+          "scenario_name",
+          "created_at",
+          "engine_revision",
+          "status",
+          "progress",
+          "total",
+          "error",
+          "parent_id",
+          "purchase_decision",
+          "result"
+        ],
+        "title": "RunDetail",
+        "type": "object"
+      },
+      "RunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "asset_return": "#/components/schemas/AssetReturnChange",
+                    "equity_delay": "#/components/schemas/EquityDelay"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AssetReturnChange"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EquityDelay"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "paths": {
+            "maximum": 100000.0,
+            "minimum": 10.0,
+            "title": "Paths",
+            "type": "integer"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "paths"
+        ],
+        "title": "RunRequest",
+        "type": "object"
+      },
+      "RunSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "asset_return": "#/components/schemas/AssetReturnChange",
+                    "equity_delay": "#/components/schemas/EquityDelay"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AssetReturnChange"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EquityDelay"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comparison"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "engine_revision": {
+            "title": "Engine Revision",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "paths": {
+            "maximum": 100000.0,
+            "minimum": 10.0,
+            "title": "Paths",
+            "type": "integer"
+          },
+          "progress": {
+            "title": "Progress",
+            "type": "integer"
+          },
+          "purchase_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "scenario_name": {
+            "title": "Scenario Name",
+            "type": "string"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "interrupted"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "paths",
+          "seed",
+          "revision",
+          "id",
+          "scenario_name",
+          "created_at",
+          "engine_revision",
+          "status",
+          "progress",
+          "total",
+          "error",
+          "parent_id",
+          "purchase_decision"
+        ],
+        "title": "RunSummary",
+        "type": "object"
+      },
+      "SavePlan": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "additionalProperties": true,
+            "title": "Document",
+            "type": "object"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "required": [
+          "filename",
+          "revision",
+          "document"
+        ],
+        "title": "SavePlan",
+        "type": "object"
+      },
+      "SaveStress": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "new_filename": {
+            "minLength": 1,
+            "title": "New Filename",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stress": {
+            "$ref": "#/components/schemas/MarketStress"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision",
+          "stress",
+          "new_filename",
+          "name"
+        ],
+        "title": "SaveStress",
+        "type": "object"
+      },
+      "SavedComparison": {
+        "properties": {
+          "alternative_id": {
+            "title": "Alternative Id",
+            "type": "string"
+          },
+          "reference_id": {
+            "title": "Reference Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference_id",
+          "alternative_id"
+        ],
+        "title": "SavedComparison",
+        "type": "object"
+      },
+      "SavedDecisionPlan": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "name"
+        ],
+        "title": "SavedDecisionPlan",
+        "type": "object"
+      },
+      "ScenarioSummary": {
+        "properties": {
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/AssetInput"
+            },
+            "title": "Assets",
+            "type": "array"
+          },
+          "end_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Year"
+          },
+          "equity_events": {
+            "items": {
+              "$ref": "#/components/schemas/EquityEvent"
+            },
+            "title": "Equity Events",
+            "type": "array"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paths"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "start_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Year"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "name",
+          "assets",
+          "equity_events",
+          "revision"
+        ],
+        "title": "ScenarioSummary",
+        "type": "object"
+      },
+      "SensitivityResult": {
+        "description": "Result of varying a single parameter.",
+        "properties": {
+          "base_result": {
+            "title": "Base Result",
+            "type": "number"
+          },
+          "base_value": {
+            "title": "Base Value",
+            "type": "number"
+          },
+          "high_result": {
+            "title": "High Result",
+            "type": "number"
+          },
+          "high_value": {
+            "title": "High Value",
+            "type": "number"
+          },
+          "impact": {
+            "title": "Impact",
+            "type": "number"
+          },
+          "low_result": {
+            "title": "Low Result",
+            "type": "number"
+          },
+          "low_value": {
+            "title": "Low Value",
+            "type": "number"
+          },
+          "variable_label": {
+            "title": "Variable Label",
+            "type": "string"
+          },
+          "variable_path": {
+            "title": "Variable Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variable_path",
+          "variable_label",
+          "base_value",
+          "low_value",
+          "high_value",
+          "low_result",
+          "high_result",
+          "base_result",
+          "impact"
+        ],
+        "title": "SensitivityResult",
+        "type": "object"
+      },
+      "ShortfallRisk": {
+        "properties": {
+          "affected": {
+            "title": "Affected",
+            "type": "integer"
+          },
+          "assumptions": {
+            "$ref": "#/components/schemas/SimulationAssumptions"
+          },
+          "first_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Year"
+          },
+          "median_first_year": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median First Year"
+          },
+          "median_peak_debt_nominal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Peak Debt Nominal"
+          },
+          "median_peak_debt_real": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Peak Debt Real"
+          }
+        },
+        "required": [
+          "affected",
+          "first_year",
+          "median_first_year",
+          "median_peak_debt_nominal",
+          "median_peak_debt_real",
+          "assumptions"
+        ],
+        "title": "ShortfallRisk",
+        "type": "object"
+      },
+      "SimulatePlans": {
+        "properties": {
+          "alternative": {
+            "$ref": "#/components/schemas/PlanVersion"
+          },
+          "original": {
+            "$ref": "#/components/schemas/PlanVersion"
+          },
+          "paths": {
+            "maximum": 100000.0,
+            "minimum": 10.0,
+            "title": "Paths",
+            "type": "integer"
+          },
+          "seed": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "original",
+          "alternative",
+          "paths",
+          "seed"
+        ],
+        "title": "SimulatePlans",
+        "type": "object"
+      },
+      "SimulationAssumptions": {
+        "properties": {
+          "conservative": {
+            "title": "Conservative",
+            "type": "boolean"
+          },
+          "exposed_accounts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Exposed Accounts",
+            "type": "array"
+          },
+          "fallback_market_volatility": {
+            "title": "Fallback Market Volatility",
+            "type": "number"
+          },
+          "inflation": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Distribution"
+            },
+            "title": "Inflation",
+            "type": "object"
+          },
+          "market_correlation": {
+            "title": "Market Correlation",
+            "type": "number"
+          },
+          "market_stress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarketStress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "returns": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Distribution"
+            },
+            "title": "Returns",
+            "type": "object"
+          }
+        },
+        "required": [
+          "market_correlation",
+          "fallback_market_volatility",
+          "conservative",
+          "inflation",
+          "returns",
+          "exposed_accounts",
+          "market_stress"
+        ],
+        "title": "SimulationAssumptions",
+        "type": "object"
+      },
+      "StressExperiment": {
+        "additionalProperties": false,
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "saved",
+              "sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stress": {
+            "$ref": "#/components/schemas/MarketStress"
+          }
+        },
+        "required": [
+          "filename",
+          "source",
+          "revision",
+          "stress"
+        ],
+        "title": "StressExperiment",
+        "type": "object"
+      },
+      "StressProjection": {
+        "properties": {
+          "fire_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fire Year"
+          },
+          "first_shortfall_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Shortfall Year"
+          },
+          "peak_shortfall": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Shortfall"
+          },
+          "purchase_stop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Stop"
+          },
+          "years": {
+            "items": {
+              "$ref": "#/components/schemas/StressYear"
+            },
+            "title": "Years",
+            "type": "array"
+          }
+        },
+        "required": [
+          "years"
+        ],
+        "title": "StressProjection",
+        "type": "object"
+      },
+      "StressResult": {
+        "properties": {
+          "alternative": {
+            "$ref": "#/components/schemas/StressProjection"
+          },
+          "base_year": {
+            "title": "Base Year",
+            "type": "integer"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/StressProjection"
+          },
+          "retirement_year": {
+            "title": "Retirement Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "retirement_year",
+          "base_year",
+          "baseline",
+          "alternative"
+        ],
+        "title": "StressResult",
+        "type": "object"
+      },
+      "StressYear": {
+        "properties": {
+          "net_worth": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Worth"
+          },
+          "withdrawals": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withdrawals"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "net_worth",
+          "withdrawals"
+        ],
+        "title": "StressYear",
+        "type": "object"
+      },
+      "TimelineEvent": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "retirement",
+              "retirement_event",
+              "social_security",
+              "income_change",
+              "expense_change",
+              "windfall",
+              "liquidity",
+              "asset_purchase",
+              "child"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "month": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Month"
+          },
+          "probability": {
+            "description": "Configured event probability.",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Probability",
+            "type": "number"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "month",
+          "kind",
+          "label",
+          "probability"
+        ],
+        "title": "TimelineEvent",
+        "type": "object"
+      },
+      "TornadoResult": {
+        "description": "Results from tornado analysis.",
+        "properties": {
+          "base_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Reason"
+          },
+          "base_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Value"
+          },
+          "metric_name": {
+            "title": "Metric Name",
+            "type": "string"
+          },
+          "sensitivities": {
+            "items": {
+              "$ref": "#/components/schemas/SensitivityResult"
+            },
+            "title": "Sensitivities",
+            "type": "array"
+          },
+          "unranked": {
+            "items": {
+              "$ref": "#/components/schemas/UnrankedVariation"
+            },
+            "title": "Unranked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "metric_name",
+          "base_value",
+          "sensitivities"
+        ],
+        "title": "TornadoResult",
+        "type": "object"
+      },
+      "UnrankedVariation": {
+        "properties": {
+          "high": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VariationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "low": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VariationOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "variable_label": {
+            "title": "Variable Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variable_label",
+          "reason"
+        ],
+        "title": "UnrankedVariation",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "Variable": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "unit": {
+            "enum": [
+              "rate",
+              "dollars",
+              "years"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "path",
+          "label",
+          "value",
+          "unit"
+        ],
+        "title": "Variable",
+        "type": "object"
+      },
+      "VariationOutcome": {
+        "description": "An evaluated variation, including outcomes without a numeric metric.",
+        "properties": {
+          "purchase_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseFundingFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "computed",
+              "unreached",
+              "undefined",
+              "infeasible"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "VariationOutcome",
+        "type": "object"
+      },
+      "WhatIfCell": {
+        "description": "A single cell in the what-if matrix.",
+        "properties": {
+          "purchase_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PurchaseFundingFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "status": {
+            "default": "computed",
+            "enum": [
+              "computed",
+              "unreached",
+              "undefined",
+              "infeasible"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "var1_value": {
+            "title": "Var1 Value",
+            "type": "number"
+          },
+          "var2_value": {
+            "title": "Var2 Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "var1_value",
+          "var2_value",
+          "result"
+        ],
+        "title": "WhatIfCell",
+        "type": "object"
+      },
+      "WhatIfMatrix": {
+        "description": "Results from what-if matrix analysis.",
+        "properties": {
+          "base_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Reason"
+          },
+          "base_result": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Result"
+          },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/WhatIfCell"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "metric_name": {
+            "title": "Metric Name",
+            "type": "string"
+          },
+          "variable1_label": {
+            "title": "Variable1 Label",
+            "type": "string"
+          },
+          "variable1_path": {
+            "title": "Variable1 Path",
+            "type": "string"
+          },
+          "variable1_values": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Variable1 Values",
+            "type": "array"
+          },
+          "variable2_label": {
+            "title": "Variable2 Label",
+            "type": "string"
+          },
+          "variable2_path": {
+            "title": "Variable2 Path",
+            "type": "string"
+          },
+          "variable2_values": {
+            "items": {
+              "type": "number"
+            },
+            "title": "Variable2 Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "variable1_path",
+          "variable1_label",
+          "variable1_values",
+          "variable2_path",
+          "variable2_label",
+          "variable2_values",
+          "metric_name",
+          "cells",
+          "base_result"
+        ],
+        "title": "WhatIfMatrix",
+        "type": "object"
+      },
+      "YearReconciliation": {
+        "properties": {
+          "closing": {
+            "title": "Closing",
+            "type": "number"
+          },
+          "event_change": {
+            "title": "Event Change",
+            "type": "number"
+          },
+          "external_income": {
+            "title": "External Income",
+            "type": "number"
+          },
+          "investment_growth": {
+            "title": "Investment Growth",
+            "type": "number"
+          },
+          "opening": {
+            "title": "Opening",
+            "type": "number"
+          },
+          "spending": {
+            "title": "Spending",
+            "type": "number"
+          },
+          "taxes": {
+            "title": "Taxes",
+            "type": "number"
+          }
+        },
+        "required": [
+          "opening",
+          "external_income",
+          "investment_growth",
+          "event_change",
+          "spending",
+          "taxes",
+          "closing"
+        ],
+        "title": "YearReconciliation",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "FutureBucks planner",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/experiments/grid": {
+      "post": {
+        "operationId": "sensitivityGrid",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GridExperiment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatIfMatrix"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Grid"
+      }
+    },
+    "/api/experiments/options": {
+      "get": {
+        "operationId": "experimentOptions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "title": "Revision",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentOptions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Options"
+      }
+    },
+    "/api/experiments/ranking": {
+      "post": {
+        "operationId": "rankSensitivity",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RankedExperiment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TornadoResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ranking"
+      }
+    },
+    "/api/experiments/stress": {
+      "post": {
+        "operationId": "stressScenario",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StressExperiment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StressResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stress"
+      }
+    },
+    "/api/experiments/stress/save": {
+      "post": {
+        "operationId": "saveStressedPlan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveStress"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDocument"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Stress"
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Health",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health"
+      }
+    },
+    "/api/plans/baseline": {
+      "get": {
+        "operationId": "getBaselinePlan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaselinePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Baseline"
+      },
+      "post": {
+        "operationId": "chooseBaselinePlan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaselinePlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Choose Baseline"
+      }
+    },
+    "/api/plans/compare": {
+      "get": {
+        "operationId": "comparePlanInputs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "original",
+            "required": true,
+            "schema": {
+              "title": "Original",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alternative",
+            "required": true,
+            "schema": {
+              "title": "Alternative",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "original_source",
+            "required": false,
+            "schema": {
+              "default": "saved",
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Original Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alternative_source",
+            "required": false,
+            "schema": {
+              "default": "saved",
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Alternative Source",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDifferences"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare"
+      }
+    },
+    "/api/plans/comparisons": {
+      "get": {
+        "operationId": "listSavedComparisons",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "original",
+            "required": true,
+            "schema": {
+              "title": "Original",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alternative",
+            "required": true,
+            "schema": {
+              "title": "Alternative",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "original_source",
+            "required": false,
+            "schema": {
+              "default": "saved",
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Original Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alternative_source",
+            "required": false,
+            "schema": {
+              "default": "saved",
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Alternative Source",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SavedComparison"
+                  },
+                  "title": "Response Listsavedcomparisons",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pairs"
+      },
+      "post": {
+        "operationId": "simulateSavedPlans",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulatePlans"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedComparison"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Simulate Plans"
+      }
+    },
+    "/api/plans/comparisons/{reference_id}/inputs": {
+      "get": {
+        "operationId": "savedComparisonInputs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "reference_id",
+            "required": true,
+            "schema": {
+              "title": "Reference Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDifferences"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Saved Inputs"
+      }
+    },
+    "/api/plans/document": {
+      "get": {
+        "operationId": "getPlanDocument",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "default": "saved",
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDocument"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Plan Document"
+      }
+    },
+    "/api/plans/goals": {
+      "get": {
+        "operationId": "inspectGoalFunding",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect Goal Funding"
+      }
+    },
+    "/api/plans/purchase-decisions": {
+      "post": {
+        "operationId": "resolvePreviewPurchase",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolvePreviewPurchase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedDecisionPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve Preview Purchase"
+      }
+    },
+    "/api/plans/save": {
+      "post": {
+        "operationId": "savePlanDocument",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavePlan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDocument"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Plan Document"
+      }
+    },
+    "/api/plans/schema": {
+      "get": {
+        "operationId": "getPlanEditorSchema",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Getplaneditorschema",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Schema"
+      }
+    },
+    "/api/preview": {
+      "get": {
+        "operationId": "previewScenario",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview"
+      }
+    },
+    "/api/progress": {
+      "get": {
+        "operationId": "getPlanProgress",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "enum": [
+                "saved",
+                "sample"
+              ],
+              "title": "Source",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Progress"
+      }
+    },
+    "/api/progress/corrections": {
+      "post": {
+        "operationId": "correctActualBalance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectBalance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Correct"
+      }
+    },
+    "/api/progress/freeze": {
+      "post": {
+        "operationId": "freezePlanForecast",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FreezeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Freeze"
+      }
+    },
+    "/api/progress/observations": {
+      "post": {
+        "operationId": "recordActualBalance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BalanceObservation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgressRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record"
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "operationId": "listRuns",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RunSummary"
+                  },
+                  "title": "Response Listruns",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Runs"
+      },
+      "post": {
+        "operationId": "startRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Run"
+      }
+    },
+    "/api/runs/{run_id}": {
+      "get": {
+        "operationId": "getRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run"
+      }
+    },
+    "/api/runs/{run_id}/purchase-decisions": {
+      "post": {
+        "operationId": "resolvePurchase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PurchaseDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Purchase Decision"
+      }
+    },
+    "/api/runs/{run_id}/replay": {
+      "post": {
+        "operationId": "replayRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replay"
+      }
+    },
+    "/api/runs/{run_id}/scenario": {
+      "get": {
+        "operationId": "getRunScenario",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stored Scenario"
+      }
+    },
+    "/api/scenarios": {
+      "get": {
+        "operationId": "listScenarios",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ScenarioSummary"
+                  },
+                  "title": "Response Listscenarios",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Scenarios"
+      }
+    }
+  }
+}

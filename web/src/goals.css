@@ -1,0 +1,16 @@
+.goals-panel {background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:clamp(15px,2vw,28px);display:grid;gap:20px;min-width:0}
+.goal-title,.goal-actions {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+.goal-actions {justify-content:flex-start;align-items:flex-end}
+.goal-editor {background:#f0f4eb;border:1px solid #ccd8c9;border-radius:8px;padding:clamp(14px,2vw,22px);display:grid;gap:14px}
+.goal-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));align-items:start;gap:10px 16px}
+.goal-wide {grid-column:1/-1}.goal-check {display:flex;align-items:center;gap:8px;align-self:end;min-height:40px}
+.goal-check input{width:18px;min-height:0;height:18px}
+.goal-list {list-style:none;padding:0;margin:0;display:grid}
+.goal-list li {display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:12px;align-items:center;border-top:1px solid var(--line);padding:11px 0}
+.goal-list small,.goal-funding small{display:block;color:var(--muted);font-size:.8rem}.goal-list time{color:var(--forest);font-weight:700}
+.goal-funding {display:grid;gap:12px;padding:16px 0;border-block:1px solid var(--line);min-width:0}
+.goal-funding th,.goal-funding td{padding:7px 10px;text-align:right}
+.goal-funding th:first-child {text-align:left}
+.goal-shortfall {color:#8c3926;font-weight:bold}.goal-copy{max-width:420px}.goal-year-value{align-self:end}
+
+.goal-name-link {padding:0;border:0;border-radius:0;background:transparent;color:var(--forest);text-decoration:underline;text-underline-offset:3px;font-weight:600;min-height:28px}

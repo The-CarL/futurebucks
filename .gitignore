@@ -207,6 +207,10 @@ marimo/_lsp/
 __marimo__/
 
 # Scenarios contain personal financial data
+.playwright-mcp/
+web/node_modules/
+web/*.tsbuildinfo
+src/futurebucks/web_dist/
 scenarios/*.yaml
 scenarios/*.yml
 !scenarios/.gitkeep

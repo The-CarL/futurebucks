@@ -22,10 +22,30 @@ jobs:
           python-version: "3.12"
 
       - name: Install locked dependencies
-        run: uv sync --extra dev --frozen
+        run: uv sync --extra dev --locked
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the planner and verify client API types
+        run: |
+          npm --prefix web ci
+          uv run python scripts/export_planner_openapi.py web/openapi.json
+          npm --prefix web run generate:api
+          git diff --exit-code -- web/openapi.json web/src/api.generated.ts
+          npm --prefix web run build
 
       - name: Test
         run: uv run pytest
+
+      - name: Verify planner navigation and saved simulations in Chromium
+        working-directory: web
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          uv run npm run test:ux
 
       - name: Lint
         run: uv run ruff check .
@@ -38,6 +58,13 @@ jobs:
 
       - name: Build distributions
         run: uv build
+
+      - name: Launch installed wheel from an empty directory
+        run: |
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/wheel-venv"
+          uv sync --locked --no-install-project
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --no-deps dist/*.whl
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I scripts/check_installed_wheel.py
 
       - name: Verify distribution privacy
         run: |
@@ -69,6 +96,8 @@ jobs:
                   for name in names
               ):
                   missing_samples.append(artifact.name)
+              if not any(name.endswith("futurebucks/web_dist/index.html") for name in names):
+                  raise SystemExit(f"Built planner missing from {artifact.name}")
               for name in names:
                   if forbidden.intersection(PurePosixPath(name).parts):
                       violations.append(f"{artifact.name}: {name}")

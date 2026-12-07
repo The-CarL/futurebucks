@@ -447,7 +447,7 @@ def savings_rate_chart(result: SimulationResult) -> go.Figure:
     """
     years = [s.year for s in result.snapshots]
     savings_rate = [
-        (s.savings / s.gross_income * 100) if s.gross_income > 0 else 0
+        (s.savings / s.gross_income * 100) if s.gross_income > 0 else None
         for s in result.snapshots
     ]
 
@@ -1338,10 +1338,10 @@ def milestone_probability_chart(
 
     # Build title with target age if available
     target_age = milestones[0].target_age if milestones else None
-    if target_age and use_target_probability:
+    if target_age is not None and use_target_probability and milestones[0].probability_by_target is not None:
         title = f"Probability by Age {target_age}"
     else:
-        title = "Milestone Probabilities"
+        title = "Probability during the projection"
 
     fig.update_layout(
         title=title,
@@ -1396,9 +1396,9 @@ def milestone_timing_table(
 
         data.append({
             'Milestone': label,
-            f'Prob by Age {m.target_age}' if m.target_age else 'Probability': f"{prob:.0%}",
-            'Typical Range': format_range(m.p10_year, m.p90_year),
-            'Median': year_to_age(m.median_year),
+            f'Prob by Age {m.target_age}' if m.probability_by_target is not None else 'Prob during projection': f"{prob:.0%}",
+            'Range among achievers': format_range(m.p10_year, m.p90_year),
+            'Median among achievers': year_to_age(m.median_year),
         })
     return pd.DataFrame(data)
 
@@ -1458,7 +1458,7 @@ def tornado_chart(
         y=labels,
         x=low_deltas,
         orientation='h',
-        name='Low (-20%)',
+        name='Low setting',
         marker_color=[get_bar_color(d) for d in low_deltas],
         customdata=[
             f"${abs(d):,.0f}" if result.metric_name == "final_net_worth" else f"{abs(d):.1f}"
@@ -1476,7 +1476,7 @@ def tornado_chart(
         y=labels,
         x=high_deltas,
         orientation='h',
-        name='High (+20%)',
+        name='High setting',
         marker_color=[get_bar_color(d) for d in high_deltas],
         customdata=[
             f"${abs(d):,.0f}" if result.metric_name == "final_net_worth" else f"{abs(d):.1f}"
@@ -1538,12 +1538,14 @@ def sensitivity_heatmap(
     n_cols = len(result.variable1_values)
 
     # Create matrix
-    z_matrix = np.zeros((n_rows, n_cols))
+    z_matrix = np.full((n_rows, n_cols), np.nan)
     cell_lookup = {(c.var1_value, c.var2_value): c.result for c in result.cells}
 
     for i, v2 in enumerate(result.variable2_values):
         for j, v1 in enumerate(result.variable1_values):
-            z_matrix[i, j] = cell_lookup.get((v1, v2), result.base_result)
+            value = cell_lookup.get((v1, v2))
+            if value is not None:
+                z_matrix[i, j] = value
 
     # Format axis labels
     def format_value(v):
@@ -1614,7 +1616,7 @@ def spider_chart(
 
     # Calculate relative impacts (normalize to 0-100 scale)
     max_impact = max(r.impact for r in results) if results else 1
-    normalized_impacts = [r.impact / max_impact * 100 for r in results]
+    normalized_impacts = [r.impact / max_impact * 100 if max_impact else 0.0 for r in results]
 
     labels = [r.variable_label for r in results]
 
@@ -1703,8 +1705,8 @@ def sensitivity_summary_table(
         data.append({
             "Variable": r.variable_label,
             "Base Value": f"{r.base_value:,.2f}" if r.base_value < 100 else f"{r.base_value:,.0f}",
-            "Low (-20%)": r.low_value,
-            "High (+20%)": r.high_value,
+            "Low input": r.low_value,
+            "High input": r.high_value,
             "Result at Low": low_fmt,
             "Result at High": high_fmt,
             "Impact": impact_fmt,

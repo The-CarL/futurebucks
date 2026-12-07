@@ -7,15 +7,14 @@ Provides tools to analyze which input variables most impact final outcomes:
 
 from copy import deepcopy
 from typing import Any, Literal, Callable
-import logging
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from futurebucks.models import Distribution, Scenario, SimulationResult
-from futurebucks.simulation import run_simulation
+from futurebucks.models import Distribution, PurchaseFundingFailure, Scenario, SimulationResult
+from futurebucks.policy import scenario_state_rate
+from futurebucks.simulation import UnderfundedPurchase, run_simulation
 
-logger = logging.getLogger(__name__)
 
 
 class SensitivityResult(BaseModel):
@@ -32,11 +31,29 @@ class SensitivityResult(BaseModel):
     impact: float  # Absolute difference (high - low)
 
 
+class VariationOutcome(BaseModel):
+    """An evaluated variation, including outcomes without a numeric metric."""
+
+    status: Literal["computed", "unreached", "undefined", "infeasible"]
+    value: float | None = None
+    reason: str | None = None
+    purchase_failure: PurchaseFundingFailure | None = None
+
+
+class UnrankedVariation(BaseModel):
+    variable_label: str
+    reason: str
+    low: VariationOutcome | None = None
+    high: VariationOutcome | None = None
+
+
 class TornadoResult(BaseModel):
     """Results from tornado analysis."""
 
     metric_name: str
-    base_value: float
+    base_value: float | None
+    base_reason: str | None = None
+    unranked: list[UnrankedVariation] = Field(default_factory=list)
     sensitivities: list[SensitivityResult]
 
 
@@ -45,7 +62,10 @@ class WhatIfCell(BaseModel):
 
     var1_value: float
     var2_value: float
-    result: float
+    result: float | None
+    status: Literal["computed", "unreached", "undefined", "infeasible"] = "computed"
+    reason: str | None = None
+    purchase_failure: PurchaseFundingFailure | None = None
 
 
 class WhatIfMatrix(BaseModel):
@@ -59,11 +79,12 @@ class WhatIfMatrix(BaseModel):
     variable2_values: list[float]
     metric_name: str
     cells: list[WhatIfCell]
-    base_result: float
+    base_result: float | None
+    base_reason: str | None = None
 
 
 # Type for target metrics
-TargetMetric = Literal["final_net_worth", "fire_year", "final_savings_rate"]
+TargetMetric = Literal["final_net_worth", "final_real_net_worth", "peak_real_shortfall", "fire_year", "final_savings_rate"]
 
 
 class SensitivityAnalyzer:
@@ -79,6 +100,9 @@ class SensitivityAnalyzer:
         ("expenses.*.amount", "Expense Amount", False),
         ("assumptions.inflation_rates.general", "General Inflation", True),
         ("assumptions.inflation_rates.healthcare", "Healthcare Inflation", True),
+        ("assumptions.inflation_rates.education", "Education Inflation", True),
+        ("person.retirement_age", "Primary Retirement Age", False),
+        ("household_members.*.retirement_age", "Retirement Age", False),
         ("assumptions.state_tax_rate", "State Tax Rate", False),
         ("simulation_years", "Simulation Years", False),
     ]
@@ -98,25 +122,32 @@ class SensitivityAnalyzer:
             self._base_result = run_simulation(self.scenario)
         return self._base_result
 
-    def _get_metric_value(
-        self, result: SimulationResult, metric: TargetMetric
-    ) -> float:
-        """Extract the target metric from a simulation result."""
+    def _metric_outcome(self, result: SimulationResult, metric: TargetMetric) -> VariationOutcome:
+        final = result.snapshots[-1]
+        if metric == "fire_year":
+            year = result.milestones.get("fire_number")
+            if year is None:
+                return VariationOutcome(status="unreached", reason="FIRE was not reached within the projection.")
+            return VariationOutcome(status="computed", value=year)
+        if metric == "final_savings_rate":
+            if final.gross_income <= 0:
+                return VariationOutcome(status="undefined", reason="The final year has no gross cash inflow to divide savings by.")
+            return VariationOutcome(status="computed", value=final.savings / final.gross_income)
         if metric == "final_net_worth":
-            return result.snapshots[-1].net_worth
-        elif metric == "fire_year":
-            fire_year = result.milestones.get("fire_number")
-            if fire_year is None:
-                # Return a large number to indicate never achieved
-                return result.snapshots[-1].year + 100
-            return fire_year
-        elif metric == "final_savings_rate":
-            final_snapshot = result.snapshots[-1]
-            if final_snapshot.gross_income > 0:
-                return final_snapshot.savings / final_snapshot.gross_income
-            return 0.0
-        else:
-            raise ValueError(f"Unknown metric: {metric}")
+            return VariationOutcome(status="computed", value=final.net_worth)
+        if metric in {"final_real_net_worth", "peak_real_shortfall"}:
+            points = [final] if metric == "final_real_net_worth" else result.snapshots
+            if any(point.price_index <= 0 for point in points):
+                return VariationOutcome(status="undefined", reason="The price index is zero in this projection.")
+            amount = (final.net_worth / final.price_index if metric == "final_real_net_worth" else
+                      max(point.shortfall_debt / point.price_index for point in points))
+            if not np.isfinite(amount):
+                return VariationOutcome(status="undefined", reason="The inflation-adjusted amount is outside the numeric range.")
+            return VariationOutcome(status="computed", value=amount)
+        raise ValueError(f"Unknown metric: {metric}")
+
+    def _baseline_outcome(self, metric: TargetMetric) -> VariationOutcome:
+        return self._metric_outcome(self._get_base_result(), metric)
 
     def _resolve_path(self, path: str) -> list[tuple[str, float, bool, str | None]]:
         """Resolve a variable path to actual values in the scenario.
@@ -128,6 +159,8 @@ class SensitivityAnalyzer:
         - Wildcard paths: 'income_sources.*.amount'
         - Indexed paths: 'income_sources[0].amount'
         """
+        if path == "assumptions.state_tax_rate":
+            return [(path, scenario_state_rate(self.scenario, self.scenario.start_year), False, None)]
         results = []
 
         # Parse path into parts, handling both dot notation and array indices
@@ -294,6 +327,8 @@ class SensitivityAnalyzer:
             if is_distribution or isinstance(current, Distribution):
                 # Set as Distribution
                 setattr(obj, final_part, Distribution(mean=value, stddev=0.0))
+            elif final_part == "retirement_age":
+                setattr(obj, final_part, round(value))
             else:
                 setattr(obj, final_part, value)
 
@@ -304,6 +339,37 @@ class SensitivityAnalyzer:
         modified = deepcopy(self.scenario)
         self._set_value(modified, path, value, is_distribution)
         return modified
+
+    def _evaluate_variation(
+        self, changes: list[tuple[str, float, bool]], target_metric: TargetMetric,
+    ) -> VariationOutcome:
+        modified = deepcopy(self.scenario)
+        try:
+            for path, value, is_distribution in changes:
+                self._set_value(modified, path, value, is_distribution)
+            # Legacy inflation has already been normalized into the category fields.
+            config = modified.model_dump(exclude={"assumptions": {"inflation_rate"}})
+            validated = Scenario.model_validate(config)
+            return self._metric_outcome(run_simulation(validated), target_metric)
+        except UnderfundedPurchase as exc:
+            return VariationOutcome(
+                status="infeasible", reason=str(exc),
+                purchase_failure=PurchaseFundingFailure(
+                    event_index=exc.event_index, event_name=exc.event_name, year=exc.year,
+                    month=exc.month, cost=exc.cost, required=exc.required, available=exc.available,
+                    path_count=1, median_funding_gap=exc.required - exc.available,
+                ),
+            )
+        except ValueError as exc:
+            return VariationOutcome(status="infeasible", reason=str(exc))
+
+    def variables(self) -> list[tuple[str, float, bool, str]]:
+        """Enumerate the model's adjustable numeric inputs and their display names."""
+        return [
+            (resolved, value, is_dist, f"{label} ({item})" if item else label)
+            for path, label, _ in self.TORNADO_VARIABLES
+            for resolved, value, is_dist, item in self._resolve_path(path)
+        ]
 
     def run_tornado_analysis(
         self,
@@ -323,75 +389,37 @@ class SensitivityAnalyzer:
         Returns:
             TornadoResult with sensitivity analysis for each variable
         """
-        base_result = self._get_base_result()
-        base_metric = self._get_metric_value(base_result, target_metric)
+        base = self._baseline_outcome(target_metric)
+        base_metric = base.value
 
         sensitivities = []
-        total_vars = 0
-
-        # Count total variables for progress
-        for path, label, is_dist in self.TORNADO_VARIABLES:
-            resolved = self._resolve_path(path)
-            total_vars += len(resolved)
-
-        completed = 0
-
-        for path, label, is_dist in self.TORNADO_VARIABLES:
-            resolved = self._resolve_path(path)
-
-            for resolved_path, base_value, is_distribution, item_name in resolved:
-                if base_value == 0:
-                    # Skip zero values to avoid division issues
-                    completed += 1
-                    if progress_callback:
-                        progress_callback(completed, total_vars)
-                    continue
-
-                # Calculate low and high values
-                low_value = base_value * (1 - variation_pct)
-                high_value = base_value * (1 + variation_pct)
-
-                # Run simulations with modified values
-                try:
-                    low_scenario = self._create_modified_scenario(
-                        resolved_path, low_value, is_distribution or is_dist
-                    )
-                    low_result = run_simulation(low_scenario)
-                    low_metric = self._get_metric_value(low_result, target_metric)
-
-                    high_scenario = self._create_modified_scenario(
-                        resolved_path, high_value, is_distribution or is_dist
-                    )
-                    high_result = run_simulation(high_scenario)
-                    high_metric = self._get_metric_value(high_result, target_metric)
-
-                    # Calculate impact
-                    impact = abs(high_metric - low_metric)
-
-                    # Create descriptive label using actual item name
-                    var_label = label
-                    if item_name:
-                        var_label = f"{label} ({item_name})"
-
-                    sensitivities.append(
-                        SensitivityResult(
-                            variable_path=resolved_path,
-                            variable_label=var_label,
-                            base_value=base_value,
-                            low_value=low_value,
-                            high_value=high_value,
-                            low_result=low_metric,
-                            high_result=high_metric,
-                            base_result=base_metric,
-                            impact=impact,
-                        )
-                    )
-                except Exception as e:
-                    logger.warning(f"Error analyzing {resolved_path}: {e}")
-
-                completed += 1
-                if progress_callback:
-                    progress_callback(completed, total_vars)
+        unranked = []
+        variables = self.variables()
+        for completed, (path, value, is_dist, label) in enumerate(variables, start=1):
+            if value == 0:
+                unranked.append(UnrankedVariation(
+                    variable_label=label, reason="A percentage change leaves zero unchanged."
+                ))
+            else:
+                low_value, high_value = sorted((value * (1 - variation_pct), value * (1 + variation_pct)))
+                if path.endswith("retirement_age") or path == "simulation_years":
+                    low_value, high_value = round(low_value), round(high_value)
+                low = self._evaluate_variation([(path, low_value, is_dist)], target_metric)
+                high = self._evaluate_variation([(path, high_value, is_dist)], target_metric)
+                if base_metric is None or low.value is None or high.value is None:
+                    unranked.append(UnrankedVariation(
+                        variable_label=label, low=low, high=high,
+                        reason="A numeric comparison requires a baseline and both variations.",
+                    ))
+                else:
+                    sensitivities.append(SensitivityResult(
+                        variable_path=path, variable_label=label, base_value=value,
+                        low_value=low_value, high_value=high_value,
+                        low_result=low.value, high_result=high.value, base_result=base_metric,
+                        impact=abs(high.value - low.value),
+                    ))
+            if progress_callback:
+                progress_callback(completed, len(variables))
 
         # Sort by impact and take top N
         sensitivities.sort(key=lambda x: x.impact, reverse=True)
@@ -399,8 +427,9 @@ class SensitivityAnalyzer:
 
         return TornadoResult(
             metric_name=target_metric,
-            base_value=base_metric,
+            base_value=base_metric, base_reason=base.reason,
             sensitivities=sensitivities,
+            unranked=unranked,
         )
 
     def run_what_if_matrix(
@@ -427,8 +456,8 @@ class SensitivityAnalyzer:
         Returns:
             WhatIfMatrix with results for all combinations
         """
-        base_result = self._get_base_result()
-        base_metric = self._get_metric_value(base_result, target_metric)
+        base = self._baseline_outcome(target_metric)
+        base_metric = base.value
 
         # Generate value ranges
         var1_values = list(
@@ -442,42 +471,24 @@ class SensitivityAnalyzer:
         resolved1 = self._resolve_path(variable1_path)
         resolved2 = self._resolve_path(variable2_path)
 
-        # Tuple format: (resolved_path, current_value, is_distribution, item_name)
-        is_dist1 = resolved1[0][2] if resolved1 else False
-        is_dist2 = resolved2[0][2] if resolved2 else False
-
+        if len(resolved1) != 1 or len(resolved2) != 1:
+            raise ValueError("Each what-if axis must identify a single scenario input")
+        if resolved1[0][0] == resolved2[0][0]:
+            raise ValueError("Choose different inputs for the two what-if axes")
+        path1, _, is_dist1, _ = resolved1[0]
+        path2, _, is_dist2, _ = resolved2[0]
         cells = []
         total = len(var1_values) * len(var2_values)
         completed = 0
-
         for v1 in var1_values:
             for v2 in var2_values:
-                try:
-                    # Create scenario with both modifications
-                    modified = deepcopy(self.scenario)
-                    self._set_value(modified, variable1_path, v1, is_dist1)
-                    self._set_value(modified, variable2_path, v2, is_dist2)
-
-                    result = run_simulation(modified)
-                    metric = self._get_metric_value(result, target_metric)
-
-                    cells.append(
-                        WhatIfCell(
-                            var1_value=v1,
-                            var2_value=v2,
-                            result=metric,
-                        )
-                    )
-                except Exception as e:
-                    logger.warning(f"Error in what-if analysis ({v1}, {v2}): {e}")
-                    cells.append(
-                        WhatIfCell(
-                            var1_value=v1,
-                            var2_value=v2,
-                            result=base_metric,  # Fallback to base
-                        )
-                    )
-
+                outcome = self._evaluate_variation(
+                    [(path1, v1, is_dist1), (path2, v2, is_dist2)], target_metric
+                )
+                cells.append(WhatIfCell(
+                    var1_value=v1, var2_value=v2, result=outcome.value,
+                    status=outcome.status, reason=outcome.reason, purchase_failure=outcome.purchase_failure,
+                ))
                 completed += 1
                 if progress_callback:
                     progress_callback(completed, total)
@@ -495,7 +506,7 @@ class SensitivityAnalyzer:
             variable2_values=var2_values,
             metric_name=target_metric,
             cells=cells,
-            base_result=base_metric,
+            base_result=base_metric, base_reason=base.reason,
         )
 
     def _path_to_label(self, path: str) -> str:

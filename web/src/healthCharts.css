@@ -1,0 +1,19 @@
+.health-plot {position:relative;min-width:0}
+.plot.health-plot-wealth {height:clamp(335px,32vw,420px)}
+.plot.health-plot-fire,.plot.health-plot-withdrawals {height:205px}
+.health-plot .annotation {cursor:pointer}
+@media(max-width:620px){
+  .plot.health-plot-wealth {height:310px}
+  .plot.health-plot-fire,.plot.health-plot-withdrawals {height:175px}
+}
+.trace-frame {position:relative;min-width:0}
+.trace-guide {position:absolute;border-left:1px dotted #274e3e;pointer-events:none}
+.trace-readout {position:absolute;z-index:2;top:8px;width:max-content;max-width:min(50%,25rem);box-sizing:border-box;padding:10px 12px;border:1px solid #abc0b1;border-radius:6px;background:#fffefa;color:#203e30;box-shadow:0 2px 10px #143a2821;font-size:.82rem;line-height:1.35;overflow-wrap:anywhere}
+.trace-readout-left {left:2px}.trace-readout-right {right:2px}
+.trace-readout-title,.trace-readout dl>div {display:flex;align-items:baseline;justify-content:space-between;gap:3px 10px;flex-wrap:wrap}
+.trace-readout-title strong {font-size:1rem}.trace-readout-title span,.trace-readout-units,.trace-band {color:#4b6254}
+.trace-readout dl {margin:6px 0 0}.trace-readout dd {margin:0;font-variant-numeric:tabular-nums;font-weight:600}
+.trace-readout .trace-band {flex-basis:100%;font-size:.76rem;font-weight:400}
+.trace-readout ul {margin:6px 0 0;border-top:1px solid #d5dfd7;padding:5px 0 0;list-style:none}
+.trace-frame-compact .trace-readout {position:relative;top:auto;left:auto;right:auto;width:100%;max-width:100%;box-shadow:none}
+.trace-readout li small {display:block;color:#4b6254}

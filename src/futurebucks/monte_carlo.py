@@ -1,7 +1,10 @@
 """Monte Carlo simulation engine for financial projections."""
 
-from dataclasses import dataclass
+from array import array
+from collections import defaultdict
+from dataclasses import dataclass, field
 import math
+import secrets
 from typing import Callable
 
 import numpy as np
@@ -11,20 +14,19 @@ from futurebucks.models import (
     MonteCarloConfig,
     MonteCarloResult,
     MonteCarloSnapshot,
+    MonteCarloLoanYear,
+    LoanYear,
     MilestoneProbability,
+    PurchaseFundingFailure,
+    PurchaseFinding,
     SimulationResult,
     IncomeSource,
     LifeEvent,
-    Asset,
     Distribution,
 )
-from futurebucks.simulation import run_simulation
+from futurebucks.simulation import UnderfundedPurchase, run_simulation
 
 
-RETIREMENT_MARKET_ASSET_TYPES = frozenset(
-    {"401k", "roth_ira", "traditional_ira", "hsa"}
-)
-CASH_LIKE_NAME_MARKERS = ("cash", "saving", "checking")
 _AGGREGATED_MILESTONE_NAMES = (
     "net_worth_1m",
     "net_worth_2m",
@@ -36,6 +38,53 @@ _AGGREGATED_MILESTONE_NAMES = (
 )
 
 
+# Each event index is stable across stochastic paths, including paths in which other events are skipped.
+PurchaseKey = tuple[int, str, int, int, str, str | None, float]
+PurchaseAmounts = tuple[float, float, float]  # Cash required, cash available, funding gap
+
+
+def _summarize_purchases(observations: dict[PurchaseKey, list[PurchaseAmounts]]) -> list[PurchaseFundingFailure]:
+    summaries = []
+    for (index, name, year, month, action, loan, cost), amounts in observations.items():
+        required, available, gap = np.median(amounts, axis=0)
+        summaries.append(PurchaseFundingFailure(
+            event_index=index, event_name=name, year=year, month=month,
+            cost=cost, required=float(required), available=float(available), action=action, loan_name=loan,
+            median_funding_gap=float(gap), path_count=len(amounts),
+        ))
+    return sorted(summaries, key=lambda item: (item.year, item.month, item.event_index))
+
+
+@dataclass(slots=True)
+class _LoanYearTotals:
+    # Keep only positive observations needed for exact conditional medians.
+    # Paths without a loan contribute zero to the full-cohort means.
+    originations: array = field(default_factory=lambda: array("d"))
+    balances: array = field(default_factory=lambda: array("d"))
+    principal_paid: float = 0.0
+    interest_paid: float = 0.0
+
+    def record(self, activity: LoanYear) -> None:
+        if activity.borrowed > 0:
+            self.originations.append(activity.borrowed)
+        if activity.closing_balance > 0:
+            self.balances.append(activity.closing_balance)
+        self.principal_paid += activity.principal_paid
+        self.interest_paid += activity.interest_paid
+
+    def summarize(self, year: int, completed: int) -> MonteCarloLoanYear:
+        return MonteCarloLoanYear(
+            year=year, originated_paths=len(self.originations),
+            median_new_principal=float(np.median(self.originations)) if self.originations else None,
+            paths_with_closing_balance=len(self.balances),
+            share_with_closing_balance=len(self.balances) / completed,
+            median_balance_among_outstanding=float(np.median(self.balances)) if self.balances else None,
+            mean_closing_balance=sum(self.balances) / completed,
+            mean_principal_paid=self.principal_paid / completed,
+            mean_interest_paid=self.interest_paid / completed,
+        )
+
+
 @dataclass(slots=True)
 class _CompactMonteCarloResults:
     """Numeric path data retained while Monte Carlo simulations are aggregated."""
@@ -43,18 +92,22 @@ class _CompactMonteCarloResults:
     years: np.ndarray
     ages: np.ndarray
     net_worths: np.ndarray
+    start_year_net_worths: np.ndarray | None
     gross_incomes: np.ndarray
     total_expenses: np.ndarray
     savings: np.ndarray
     shortfall_debts: np.ndarray
     lifetime_solvency: np.ndarray
     milestone_years: dict[str, np.ndarray]
+    resolved_purchases: dict[PurchaseKey, list[PurchaseAmounts]]
+    gap_loan_activity: dict[tuple[str, int], _LoanYearTotals]
 
     @classmethod
     def allocate(
         cls,
         num_simulations: int,
         num_years: int,
+        include_start_year_dollars: bool = False,
     ) -> "_CompactMonteCarloResults":
         """Allocate fixed-size arrays for a complete Monte Carlo run."""
         matrix_shape = (num_simulations, num_years)
@@ -62,11 +115,16 @@ class _CompactMonteCarloResults:
             years=np.empty(num_years, dtype=np.int64),
             ages=np.empty(num_years, dtype=np.int64),
             net_worths=np.empty(matrix_shape, dtype=np.float64),
+            start_year_net_worths=(
+                np.empty(matrix_shape, dtype=np.float64) if include_start_year_dollars else None
+            ),
             gross_incomes=np.empty(matrix_shape, dtype=np.float64),
             total_expenses=np.empty(matrix_shape, dtype=np.float64),
             savings=np.empty(matrix_shape, dtype=np.float64),
             shortfall_debts=np.empty(matrix_shape, dtype=np.float64),
             lifetime_solvency=np.empty(num_simulations, dtype=np.bool_),
+            resolved_purchases=defaultdict(list),
+            gap_loan_activity=defaultdict(_LoanYearTotals),
             milestone_years={
                 name: np.full(num_simulations, -1, dtype=np.int64)
                 for name in _AGGREGATED_MILESTONE_NAMES
@@ -83,6 +141,14 @@ class _CompactMonteCarloResults:
         """Return the number of annual observations in each path."""
         return int(self.net_worths.shape[1])
 
+    def record_purchase_findings(self, findings: list[PurchaseFinding]) -> None:
+        for finding in findings:
+            key = (finding.event_index, finding.event_name, finding.year, finding.month,
+                   finding.action, finding.loan_name, finding.cost)
+            self.resolved_purchases[key].append(
+                (finding.available + finding.gap, finding.available, finding.gap)
+            )
+
     def record(self, simulation_index: int, result: SimulationResult) -> None:
         """Copy one rich simulation result into its compact numeric row."""
         if len(result.snapshots) != self.num_years:
@@ -90,6 +156,7 @@ class _CompactMonteCarloResults:
                 "Monte Carlo paths must all contain the configured projection horizon"
             )
 
+        gap_loans: set[str] = set()
         for year_index, snapshot in enumerate(result.snapshots):
             if simulation_index == 0:
                 self.years[year_index] = snapshot.year
@@ -103,12 +170,25 @@ class _CompactMonteCarloResults:
                 )
 
             self.net_worths[simulation_index, year_index] = snapshot.net_worth
+            if self.start_year_net_worths is not None:
+                index = snapshot.price_index
+                self.start_year_net_worths[simulation_index, year_index] = (
+                    snapshot.net_worth / index if math.isfinite(index) and index > 0 else math.nan
+                )
             self.gross_incomes[simulation_index, year_index] = snapshot.gross_income
             self.total_expenses[simulation_index, year_index] = snapshot.total_expenses
             self.savings[simulation_index, year_index] = snapshot.savings
             self.shortfall_debts[simulation_index, year_index] = (
                 snapshot.shortfall_debt
             )
+
+            if snapshot.ledger:
+                self.record_purchase_findings(snapshot.ledger.purchase_findings)
+                gap_loans.update(finding.loan_name for finding in snapshot.ledger.purchase_findings
+                                 if finding.loan_name is not None and finding.action == "financed")
+            for name, activity in snapshot.loan_activity.items():
+                if name in gap_loans:
+                    self.gap_loan_activity[name, snapshot.year].record(activity)
 
         self.lifetime_solvency[simulation_index] = result.lifetime_solvency
         for name, years in self.milestone_years.items():
@@ -181,7 +261,7 @@ class SampledScenario:
         market_exposed_assets: set[str] = set()
         for asset in self.scenario.assets:
             asset_dist = asset.expected_return
-            is_market_exposed = self._is_market_exposed(asset)
+            is_market_exposed = asset.has_market_exposure
             if is_market_exposed:
                 market_exposed_assets.add(asset.name)
 
@@ -310,19 +390,6 @@ class SampledScenario:
         return samples
 
     @staticmethod
-    def _is_market_exposed(asset: Asset) -> bool:
-        """Resolve explicit exposure or infer it for legacy asset records."""
-        configured = getattr(asset, "market_exposed", None)
-        if configured is not None:
-            return bool(configured)
-        if asset.type in RETIREMENT_MARKET_ASSET_TYPES:
-            return True
-        if asset.type != "taxable":
-            return False
-        normalized_name = asset.name.casefold()
-        return not any(marker in normalized_name for marker in CASH_LIKE_NAME_MARKERS)
-
-    @staticmethod
     def _distribution_from_normal_scores(
         dist: Distribution,
         normal_scores: np.ndarray,
@@ -402,6 +469,9 @@ def run_monte_carlo(
     scenario: Scenario,
     config: MonteCarloConfig | None = None,
     progress_callback: Callable[[int, int], None] | None = None,
+    *,
+    include_start_year_dollars: bool = False,
+    on_completed_path: Callable[[SimulationResult], None] | None = None,
 ) -> MonteCarloResult:
     """Run Monte Carlo simulation.
 
@@ -409,6 +479,8 @@ def run_monte_carlo(
         scenario: The scenario to simulate
         config: Monte Carlo configuration (uses scenario.monte_carlo if None)
         progress_callback: Optional callback(completed, total) for progress updates
+        include_start_year_dollars: Also rank inflation-adjusted paths at each year.
+        on_completed_path: Consume a completed path's ledger before releasing it.
 
     Returns:
         MonteCarloResult with aggregated statistics
@@ -420,43 +492,69 @@ def run_monte_carlo(
     num_sims = config.effective_num_simulations
 
     # Generate seeds for reproducibility
-    master_rng = np.random.default_rng(config.seed)
+    run_seed = config.seed if config.seed is not None else secrets.randbits(63)
+    master_rng = np.random.default_rng(run_seed)
     seeds = master_rng.integers(0, 2**31, size=num_sims)
 
     results = _CompactMonteCarloResults.allocate(
         num_simulations=num_sims,
         num_years=scenario.simulation_years + 1,
+        include_start_year_dollars=include_start_year_dollars,
     )
 
-    # Run simulations
+    failures: dict[PurchaseKey, list[PurchaseAmounts]] = defaultdict(list)
+    completed = 0
     for i, seed in enumerate(seeds):
-        rng = np.random.default_rng(int(seed))
-        sampled = SampledScenario(scenario, rng)
-        result = run_simulation_with_samples(scenario, sampled)
-        results.record(i, result)
-        # The path's Pydantic snapshots and asset dictionaries are no longer
-        # needed once their aggregate fields have been copied into NumPy.
-        del result, sampled
-
+        sampled = SampledScenario(scenario, np.random.default_rng(int(seed)))
+        try:
+            result = run_simulation_with_samples(scenario, sampled)
+        except UnderfundedPurchase as exc:
+            results.record_purchase_findings(exc.prior_findings)
+            key = (exc.event_index, exc.event_name, exc.year, exc.month, "stop", None, exc.cost)
+            failures[key].append((exc.required, exc.available, exc.gap))
+        else:
+            results.record(completed, result)
+            if on_completed_path is not None:
+                on_completed_path(result)
+            completed += 1
+            del result
         if progress_callback:
             progress_callback(i + 1, num_sims)
 
-    return _aggregate_compact_results(scenario, results, config.percentiles)
+    return _aggregate_compact_results(
+        scenario, results, config.percentiles, completed, _summarize_purchases(failures), run_seed,
+    )
 
 
 def _aggregate_compact_results(
     scenario: Scenario,
     results: _CompactMonteCarloResults,
     percentiles: list[int],
+    completed: int,
+    failures: list[PurchaseFundingFailure],
+    seed: int | None = None,
 ) -> MonteCarloResult:
-    """Aggregate compact Monte Carlo matrices without retaining rich paths."""
+    """Financial distributions condition on completed paths; plan success uses all attempts."""
+    final_wealth = results.net_worths[:completed, -1]
+    debt = results.shortfall_debts[:completed]
+    affected = np.any(debt > 0, axis=1)
+    affected_debt = debt[affected]
+    first_shortfalls = np.argmax(affected_debt > 0, axis=1)
+    peak_debts = np.max(affected_debt, axis=1)
     snapshots = []
-    for year_idx in range(results.num_years):
-        net_worths = results.net_worths[:, year_idx]
-        incomes = results.gross_incomes[:, year_idx]
-        expenses_arr = results.total_expenses[:, year_idx]
-        savings_arr = results.savings[:, year_idx]
-        shortfall_debts = results.shortfall_debts[:, year_idx]
+    for year_idx in range(results.num_years if completed else 0):
+        net_worths = results.net_worths[:completed, year_idx]
+        incomes = results.gross_incomes[:completed, year_idx]
+        expenses_arr = results.total_expenses[:completed, year_idx]
+        savings_arr = results.savings[:completed, year_idx]
+        shortfall_debts = results.shortfall_debts[:completed, year_idx]
+        real_percentiles = None
+        if results.start_year_net_worths is not None:
+            real = results.start_year_net_worths[:completed, year_idx]
+            # Preserve the same population in both bases. A non-finite price
+            # adjustment makes this year's real band unavailable for the cohort.
+            if np.isfinite(real).all():
+                real_percentiles = dict(zip(percentiles, np.percentile(real, percentiles).tolist(), strict=True))
 
         snapshot = MonteCarloSnapshot(
             year=int(results.years[year_idx]),
@@ -468,6 +566,7 @@ def _aggregate_compact_results(
             net_worth_p90=float(np.percentile(net_worths, 90)),
             net_worth_mean=float(np.mean(net_worths)),
             net_worth_stddev=float(np.std(net_worths)),
+            start_year_net_worth_percentiles=real_percentiles,
             net_worth_percentiles={
                 percentile: float(np.percentile(net_worths, percentile))
                 for percentile in percentiles
@@ -477,92 +576,53 @@ def _aggregate_compact_results(
             savings_median=float(np.median(savings_arr)),
             shortfall_debt_median=float(np.median(shortfall_debts)),
             probability_of_shortfall=float(np.mean(shortfall_debts > 0)),
+            first_shortfall_paths=int(np.count_nonzero(first_shortfalls == year_idx)),
+            shortfall_debt_median_among_affected=(
+                float(np.median(shortfall_debts[shortfall_debts > 0])) if np.any(shortfall_debts > 0) else None
+            ),
         )
         snapshots.append(snapshot)
 
     retirement_year = scenario.person.birth_year + scenario.person.retirement_age
-    milestone_probs = _calculate_compact_milestone_probabilities(
-        final_net_worths=results.net_worths[:, -1],
-        milestone_years=results.milestone_years,
-        num_simulations=results.num_simulations,
-        target_year=retirement_year,
-        target_age=scenario.person.retirement_age,
+    target_covered = bool(snapshots and snapshots[0].year <= retirement_year <= snapshots[-1].year)
+    milestone_probs = (
+        _calculate_compact_milestone_probabilities(
+            final_net_worths=final_wealth, milestone_years=results.milestone_years,
+            num_simulations=completed, target_year=retirement_year,
+            target_age=scenario.person.retirement_age, target_covered=target_covered,
+        ) if completed else []
     )
-
+    resolved = _summarize_purchases(results.resolved_purchases)
+    gap_names = sorted({purchase.loan_name for purchase in resolved if purchase.loan_name is not None})
+    empty_loan_year = _LoanYearTotals()
+    loan_history = {
+        name: [results.gap_loan_activity.get((name, snapshot.year), empty_loan_year).summarize(
+            snapshot.year, completed
+        ) for snapshot in snapshots]
+        for name in gap_names
+    }
     return MonteCarloResult(
         scenario_name=scenario.name,
         num_simulations=results.num_simulations,
         snapshots=snapshots,
         milestone_probabilities=milestone_probs,
-        final_net_worth_distribution=results.net_worths[:, -1].tolist(),
-        lifetime_solvency_probability=float(np.mean(results.lifetime_solvency)),
-        nominal_dollars=True,
+        final_net_worth_distribution=final_wealth.tolist(),
+        seed=seed, purchase_funding_failures=failures,
+        resolved_purchase_findings=resolved, gap_loan_history=loan_history,
+        shortfall_paths=int(affected.sum()),
+        median_peak_shortfall_among_affected=float(np.median(peak_debts)) if len(peak_debts) else None,
+        lifetime_solvency_probability=float(results.lifetime_solvency[:completed].sum()) / results.num_simulations,
     )
 
 
 def _aggregate_results(
-    scenario: Scenario,
-    results: list[SimulationResult],
-    percentiles: list[int],
+    scenario: Scenario, results: list[SimulationResult], percentiles: list[int],
 ) -> MonteCarloResult:
-    """Aggregate individual simulation results into Monte Carlo statistics."""
-    num_years = len(results[0].snapshots)
-    num_sims = len(results)
-
-    snapshots = []
-    for year_idx in range(num_years):
-        year_data = [r.snapshots[year_idx] for r in results]
-
-        net_worths = np.array([s.net_worth for s in year_data])
-        incomes = np.array([s.gross_income for s in year_data])
-        expenses_arr = np.array([s.total_expenses for s in year_data])
-        savings_arr = np.array([s.savings for s in year_data])
-        shortfall_debts = np.array([s.shortfall_debt for s in year_data])
-
-        snapshot = MonteCarloSnapshot(
-            year=year_data[0].year,
-            age=year_data[0].age,
-            net_worth_p10=float(np.percentile(net_worths, 10)),
-            net_worth_p25=float(np.percentile(net_worths, 25)),
-            net_worth_p50=float(np.percentile(net_worths, 50)),
-            net_worth_p75=float(np.percentile(net_worths, 75)),
-            net_worth_p90=float(np.percentile(net_worths, 90)),
-            net_worth_mean=float(np.mean(net_worths)),
-            net_worth_stddev=float(np.std(net_worths)),
-            net_worth_percentiles={
-                percentile: float(np.percentile(net_worths, percentile))
-                for percentile in percentiles
-            },
-            gross_income_median=float(np.median(incomes)),
-            total_expenses_median=float(np.median(expenses_arr)),
-            savings_median=float(np.median(savings_arr)),
-            shortfall_debt_median=float(np.median(shortfall_debts)),
-            probability_of_shortfall=float(np.mean(shortfall_debts > 0)),
-        )
-        snapshots.append(snapshot)
-
-    # Calculate milestone probabilities with retirement context
-    retirement_year = scenario.person.birth_year + scenario.person.retirement_age
-    milestone_probs = _calculate_milestone_probabilities(
-        results,
-        target_year=retirement_year,
-        target_age=scenario.person.retirement_age,
-    )
-
-    # Final net worth distribution
-    final_net_worths = [r.snapshots[-1].net_worth for r in results]
-
-    return MonteCarloResult(
-        scenario_name=scenario.name,
-        num_simulations=num_sims,
-        snapshots=snapshots,
-        milestone_probabilities=milestone_probs,
-        final_net_worth_distribution=final_net_worths,
-        lifetime_solvency_probability=float(
-            np.mean([result.lifetime_solvency for result in results])
-        ),
-        nominal_dollars=True,
-    )
+    """Aggregate precomputed, completed paths using the same reporting contract."""
+    compact = _CompactMonteCarloResults.allocate(len(results), len(results[0].snapshots))
+    for index, result in enumerate(results):
+        compact.record(index, result)
+    return _aggregate_compact_results(scenario, compact, percentiles, len(results), [])
 
 
 def _calculate_compact_milestone_probabilities(
@@ -571,6 +631,7 @@ def _calculate_compact_milestone_probabilities(
     num_simulations: int,
     target_year: int | None = None,
     target_age: int | None = None,
+    target_covered: bool = True,
 ) -> list[MilestoneProbability]:
     """Calculate milestone probabilities from compact achievement-year arrays."""
     median_final = float(np.median(final_net_worths))
@@ -590,12 +651,12 @@ def _calculate_compact_milestone_probabilities(
 
     probabilities = []
     for name, target in milestones:
-        achieved = milestone_years[name]
+        achieved = milestone_years[name][:num_simulations]
         years_achieved = [int(year) for year in achieved if year >= 0]
         probability = len(years_achieved) / num_simulations
 
         probability_by_target = None
-        if target_year is not None:
+        if target_covered and target_year is not None:
             achieved_by_target = sum(
                 1 for year in years_achieved if year <= target_year
             )
@@ -625,79 +686,3 @@ def _calculate_compact_milestone_probabilities(
         ))
 
     return probabilities
-
-
-def _calculate_milestone_probabilities(
-    results: list[SimulationResult],
-    target_year: int | None = None,
-    target_age: int | None = None,
-) -> list[MilestoneProbability]:
-    """Calculate probability of reaching various milestones.
-
-    Args:
-        results: List of simulation results
-        target_year: Target year for "probability by" calculations (e.g., retirement year)
-        target_age: Target age for display purposes
-    """
-    # Determine which milestones to show based on final net worth range
-    final_net_worths = [r.snapshots[-1].net_worth for r in results]
-    median_final = float(np.median(final_net_worths))
-
-    # Always include these core milestones
-    milestones = [
-        ("net_worth_1m", 1_000_000),
-        ("net_worth_2m", 2_000_000),
-        ("net_worth_5m", 5_000_000),
-        ("fire_number", None),
-    ]
-
-    # Add higher milestones if relevant
-    if median_final > 5_000_000:
-        milestones.insert(3, ("net_worth_10m", 10_000_000))
-    if median_final > 10_000_000:
-        milestones.insert(4, ("net_worth_20m", 20_000_000))
-    if median_final > 20_000_000:
-        milestones.insert(5, ("net_worth_50m", 50_000_000))
-
-    probs = []
-    for name, target in milestones:
-        years_achieved = []
-
-        for result in results:
-            year = result.milestones.get(name)
-            if year is not None:
-                years_achieved.append(year)
-
-        # Overall probability of ever reaching
-        probability = len(years_achieved) / len(results)
-
-        # Probability of reaching BY the target year (e.g., retirement age)
-        probability_by_target = None
-        if target_year is not None:
-            achieved_by_target = sum(1 for y in years_achieved if y <= target_year)
-            probability_by_target = achieved_by_target / len(results)
-
-        median_year: int | None
-        p10_year: int | None
-        p90_year: int | None
-        if years_achieved:
-            years_achieved_sorted = sorted(years_achieved)
-            median_year = int(np.median(years_achieved_sorted))
-            p10_year = int(np.percentile(years_achieved_sorted, 10))
-            p90_year = int(np.percentile(years_achieved_sorted, 90))
-        else:
-            median_year = p10_year = p90_year = None
-
-        probs.append(MilestoneProbability(
-            milestone=name,
-            target_value=target,
-            probability=probability,
-            probability_by_target=probability_by_target,
-            target_year=target_year,
-            target_age=target_age,
-            median_year=median_year,
-            p10_year=p10_year,
-            p90_year=p90_year,
-        ))
-
-    return probs

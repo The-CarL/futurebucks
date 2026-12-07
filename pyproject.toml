@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
     "streamlit>=1.54.0",
     "pandas>=2.2.0",
     "plotly>=5.24.0",
@@ -15,8 +17,12 @@ dependencies = [
     "numpy>=2.0.0",
 ]
 
+[project.scripts]
+futurebucks = "futurebucks.cli:main"
+
 [project.optional-dependencies]
 dev = [
+    "httpx2>=2.0",
     "mypy>=1.14.0",
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
@@ -44,17 +50,25 @@ constraint-dependencies = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.hooks.custom]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/futurebucks"]
+artifacts = ["src/futurebucks/web_dist/**"]
 
 [tool.hatch.build.targets.sdist]
+artifacts = ["src/futurebucks/web_dist/**"]
 include = [
     "/src/futurebucks",
+    "/web",
+    "/hatch_build.py",
+    "/scripts/export_planner_openapi.py",
     "/LICENSE",
     "/README.md",
     "/pyproject.toml",
 ]
 exclude = [
+    "/web/node_modules",
     "/.claude",
     "/.github",
     "/.mypy_cache",

@@ -1,0 +1,39 @@
+.named-plans {background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:clamp(14px,2.5vw,30px);min-width:0;}
+.named-plans h2 {font-size:clamp(1.5rem,2.7vw,2rem);letter-spacing:-.03em}
+.named-plans h3 {font-size:1.15rem}
+.scenario-workspace-nav,.scenario-edit-header,.scenario-actions,.scenario-save,.scenario-compare-year {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.65rem}
+.scenario-workspace-nav {border-bottom:1px solid var(--line);padding-bottom:14px;margin-bottom:18px}
+.scenario-workspace-nav>strong {color:var(--forest);font-size:.9rem}
+.scenario-edit-header {align-items:flex-start;margin-bottom:18px}
+.scenario-actions {justify-content:flex-start}
+.scenario-field-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));align-items:start;gap:12px;margin:10px 0}
+.named-plans label {display:flex;flex-direction:column;gap:3px;min-width:0;font-size:.86rem}
+.named-plans input,.named-plans select,.named-plans textarea {width:100%;min-width:0;max-width:100%;font:inherit}
+.scenario-groups {margin-top:16px;}
+.scenario-groups>details,.scenario-groups>.scenario-optional,.scenario-diffs {border-top:1px solid var(--line);padding:10px 0}
+.scenario-groups summary,.scenario-diffs>summary {font-weight:600;color:var(--ink);min-height:28px;overflow-wrap:anywhere}
+.scenario-block {min-width:0;margin:3px 0}
+.scenario-block small,.scenario-groups summary>small {font-weight:400;margin-left:.55em}
+.scenario-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:12px;margin:6px 0}
+.scenario-list>div {border:1px solid var(--line);padding:.7rem;border-radius:8px;align-self:start}
+.scenario-optional {margin:6px 0}
+.scenario-json {margin:5px 0}
+.scenario-json textarea {font-family:monospace;padding:8px}
+.scenario-save {justify-content:flex-start;border-top:1px solid var(--line);padding-top:16px}
+.scenario-save .primary {width:auto}
+.scenario-comparison {display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.scenario-comparison>*,.pair-simulation>* {min-width:0}
+.scenario-diffs>label {max-width:260px;margin:5px 0}
+.scenario-comparison .table-scroll {overflow-x:auto;max-width:100%}
+.scenario-comparison table {min-width:470px;width:100%;border-collapse:collapse}
+.scenario-comparison th,.scenario-comparison td {padding:8px;text-align:right;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;font-size:.86rem}
+.scenario-comparison th:first-child,.scenario-comparison .diff-table td {text-align:left}
+.scenario-comparison caption {font-size:.85rem;text-align:left;color:var(--muted);padding:5px 0}
+.scenario-comparison pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:.76rem}
+.scenario-comparison .diff-table {max-height:255px;margin:6px 0}
+.scenario-comparison .diff-table thead {position:sticky;top:0;background:var(--paper)}
+.scenario-compare-year {margin:20px 0 8px}
+.scenario-compare-year label {min-width:110px}
+.compare-mode {justify-self:start;max-width:100%}
+.compare-mode button {white-space:normal}
+.pair-simulation {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}

@@ -10,6 +10,8 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_serializer,
+    SerializerFunctionWrapHandler,
     model_validator,
 )
 
@@ -171,6 +173,17 @@ class Asset(ScenarioConfigModel):
     market_exposed: bool | None = None
     tax_basis: float | None = Field(default=None, ge=0.0)
 
+    @property
+    def has_market_exposure(self) -> bool:
+        """Honor explicit exposure and the shared fallback for older scenario files."""
+        if self.market_exposed is not None:
+            return self.market_exposed
+        if self.type in {"401k", "roth_ira", "traditional_ira", "hsa"}:
+            return True
+        return self.type == "taxable" and not any(
+            marker in self.name.casefold() for marker in ("cash", "saving", "checking")
+        )
+
 
 class Expense(ScenarioConfigModel):
     """A recurring expense."""
@@ -178,6 +191,9 @@ class Expense(ScenarioConfigModel):
     name: str
     amount: float = Field(ge=0.0, description="Annual expense amount")
     inflation_adjusted: bool = True
+    hsa_qualified: bool = False
+    goal_name: str | None = Field(default=None, min_length=1)
+    funding_account: str | None = Field(default=None, min_length=1)
     inflation_category: str = Field(
         default="general",
         description="Inflation category: 'general', 'healthcare', 'education', etc.",
@@ -199,6 +215,18 @@ class Expense(ScenarioConfigModel):
         ):
             raise ValueError("expense end date must not precede its start date")
         return self
+
+
+class PurchaseFinancing(ScenarioConfigModel):
+    principal: float = Field(gt=0)
+    annual_rate: float = Field(ge=0, le=1)
+    term_months: int = Field(gt=0, le=1200)
+
+
+class GapLoanTerms(ScenarioConfigModel):
+    name: str = Field(min_length=1)
+    annual_rate: float = Field(ge=0, le=1)
+    term_months: int = Field(gt=0, le=1200)
 
 
 class LifeEvent(ScenarioConfigModel):
@@ -227,6 +255,10 @@ class LifeEvent(ScenarioConfigModel):
             },
             "expense_change": {
                 "expense_name",
+                "goal_name",
+                "one_time",
+                "funding_account",
+                "hsa_qualified",
                 "new_amount",
                 "inflation_adjusted",
                 "inflation_category",
@@ -241,7 +273,9 @@ class LifeEvent(ScenarioConfigModel):
                 "liquidity_year",
                 "owner",
             },
-            "asset_purchase": {"asset_name", "cost", "asset_value", "source_asset"},
+            "asset_purchase": {"asset_name", "cost", "asset_value", "source_asset", "optional",
+                               "reserve_cash", "financing", "is_primary_residence",
+                               "on_shortfall", "shortfall_loan"},
             "child": {"name", "annual_cost", "end_year", "inflation_category"},
             "retirement": {"owner"},
         }
@@ -249,6 +283,24 @@ class LifeEvent(ScenarioConfigModel):
         if unknown_keys:
             rendered = ", ".join(sorted(repr(key) for key in unknown_keys))
             raise ValueError(f"Unsupported {self.type} detail keys: {rendered}")
+
+        if self.type == "asset_purchase":
+            choice = self.details.get("on_shortfall", "stop")
+            if choice not in ("stop", "skip", "finance"):
+                raise ValueError("on_shortfall must be stop, skip or finance")
+            if "optional" in self.details and "on_shortfall" in self.details:
+                raise ValueError("use just one of optional or on_shortfall")
+            if choice == "finance":
+                GapLoanTerms.model_validate(self.details.get("shortfall_loan"))
+            elif "shortfall_loan" in self.details:
+                raise ValueError("shortfall_loan requires on_shortfall: finance")
+            for key in ("optional", "reserve_cash", "is_primary_residence"):
+                if key in self.details and type(self.details[key]) is not bool:
+                    raise ValueError(f"asset_purchase detail '{key}' must be a boolean")
+            if "financing" in self.details:
+                financing = PurchaseFinancing.model_validate(self.details["financing"])
+                if financing.principal > float(self.details.get("cost", 0)):
+                    raise ValueError("purchase financing principal must not exceed cost")
 
         monetary_keys = {
             "income_change": {"new_amount"},
@@ -290,7 +342,7 @@ class LifeEvent(ScenarioConfigModel):
 
         name_keys = {
             "income_change": {"source_name", "end_source_name", "owner"},
-            "expense_change": {"expense_name", "inflation_category"},
+            "expense_change": {"expense_name", "inflation_category", "goal_name", "funding_account"},
             "windfall": {"target_asset", "owner"},
             "asset_purchase": {"asset_name", "source_asset"},
             "child": {"name", "inflation_category"},
@@ -298,7 +350,7 @@ class LifeEvent(ScenarioConfigModel):
         }
         for key in name_keys[self.type] & self.details.keys():
             value = self.details[key]
-            if key in {"target_asset", "owner"} and value is None:
+            if key in {"target_asset", "funding_account", "owner"} and value is None:
                 continue
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{self.type} detail '{key}' must be a non-empty string")
@@ -311,6 +363,7 @@ class LifeEvent(ScenarioConfigModel):
                 "self_employment",
                 "unemployment",
                 "passive",
+                "non_taxable",
                 "social_security",
                 "capital_gains",
             }
@@ -320,9 +373,10 @@ class LifeEvent(ScenarioConfigModel):
                     "income_change detail 'income_type' must be one of: "
                     + ", ".join(sorted(income_types))
                 )
-        if self.type == "expense_change" and "inflation_adjusted" in self.details:
-            if not isinstance(self.details["inflation_adjusted"], bool):
-                raise ValueError("expense_change detail 'inflation_adjusted' must be a boolean")
+        if self.type == "expense_change":
+            for key in {"inflation_adjusted", "hsa_qualified", "one_time"} & self.details.keys():
+                if not isinstance(self.details[key], bool):
+                    raise ValueError(f"expense_change detail '{key}' must be a boolean")
         if self.type in {"income_change", "expense_change"}:
             for month_key in {"start_month", "end_month"} & self.details.keys():
                 month = self.details[month_key]
@@ -400,6 +454,11 @@ class CategoryInflationRates(ScenarioConfigModel):
         return self.general
 
 
+class MarketStress(ScenarioConfigModel):
+    kind: Literal["retirement_drop", "persistent_drag"]
+    magnitude: float = Field(gt=0, le=1, description="Loss or annual percentage-point reduction, as a positive decimal.")
+
+
 class Assumptions(ScenarioConfigModel):
     """Economic and tax assumptions for the simulation."""
 
@@ -412,6 +471,10 @@ class Assumptions(ScenarioConfigModel):
         default_factory=CategoryInflationRates,
         description="Category-specific inflation rates",
     )
+    filing_status: Literal["married_joint", "single"] = "married_joint"
+    spouse_name: str | None = Field(default=None, description="When supplied, switch from joint to single after either spouse's death year.")
+    required_distributions: bool = False
+    policy_calendar: Literal["published", "2026_baseline"] = "2026_baseline"
     market_return_mean: float = 0.07  # Kept for reference/default
     market_return_stddev: float = Field(default=0.15, ge=0.0)
     state: str = "NC"
@@ -421,6 +484,7 @@ class Assumptions(ScenarioConfigModel):
         le=1.0,
         description="North Carolina individual income-tax rate for tax year 2026",
     )
+    market_stress: MarketStress | None = None
     asset_return_correlation: float = Field(
         default=0.75,
         ge=0.0,
@@ -514,6 +578,15 @@ class Assumptions(ScenarioConfigModel):
         description="If True, reduces return means by 1% and increases stddevs by 20% for stress testing",
     )
 
+    @model_serializer(mode="wrap")
+    def serialize_assumptions(self, handler: SerializerFunctionWrapHandler) -> dict:
+        # An omitted state rate follows the policy calendar. Persist explicit
+        # overrides even when their value equals the 2026 base-year rate.
+        data = handler(self)
+        if "state_tax_rate" not in self.model_fields_set:
+            data.pop("state_tax_rate", None)
+        return data
+
     @model_validator(mode="after")
     def handle_legacy_inflation_rate(self) -> "Assumptions":
         """Convert legacy single inflation_rate to category-specific rates."""
@@ -603,6 +676,7 @@ class HealthcareConfig(ScenarioConfigModel):
         default="family",
         description="Type of healthcare coverage",
     )
+    hsa_eligible: bool = True  # Existing HSA scenarios assume qualifying coverage.
     # Employer-subsidized period
     employer_subsidized_until: int | None = Field(
         default=None,
@@ -672,42 +746,26 @@ class HealthcareConfig(ScenarioConfigModel):
             )
         return self
 
+    def household_costs(self, year: int, ages: list[int]) -> tuple[float, float]:
+        """Return total cost and HSA-qualified cost sharing, before inflation."""
+        medicare = sum(age >= self.medicare_start_age for age in ages)
+        younger = len(ages) - medicare
+        contracts = min(1, younger) if self.coverage_type == "family" else younger
+        premiums = medicare * self.medicare_monthly_premium * 12
+        qualified = medicare * self.medicare_annual_out_of_pocket
+        if self.employer_subsidized_until is not None and year < self.employer_subsidized_until:
+            premiums += contracts * self.employer_monthly_cost * 12
+        else:
+            premiums += contracts * self.monthly_premium * 12
+            cost_sharing = min(self.annual_out_of_pocket_max,
+                               self.annual_deductible + self.annual_out_of_pocket_max * self.expected_utilization)
+            qualified += contracts * cost_sharing
+        care = sum(self.long_term_care_annual_cost for age in ages
+                   if self.long_term_care_start_age is not None and age >= self.long_term_care_start_age)
+        return premiums + qualified + care, qualified
+
     def calculate_annual_cost(self, year: int, person_birth_year: int) -> float:
-        """Calculate annual healthcare cost for a given year.
-
-        Args:
-            year: The simulation year
-            person_birth_year: Birth year of the person (to calculate age)
-
-        Returns:
-            Annual healthcare cost for the applicable coverage era
-        """
-        age = year - person_birth_year
-        long_term_care_cost = 0.0
-        if (
-            self.long_term_care_start_age is not None
-            and age >= self.long_term_care_start_age
-        ):
-            long_term_care_cost = self.long_term_care_annual_cost
-
-        if age >= self.medicare_start_age:
-            return (
-                (self.medicare_monthly_premium * 12)
-                + self.medicare_annual_out_of_pocket
-                + long_term_care_cost
-            )
-
-        # Check if still in employer-subsidized period
-        if self.employer_subsidized_until and year < self.employer_subsidized_until:
-            return (self.employer_monthly_cost * 12) + long_term_care_cost
-
-        # Full marketplace/COBRA cost
-        return (
-            (self.monthly_premium * 12)
-            + self.annual_deductible
-            + (self.annual_out_of_pocket_max * self.expected_utilization)
-            + long_term_care_cost
-        )
+        return self.household_costs(year, [year - person_birth_year])[0]
 
 
 # Default volatilities for Monte Carlo simulation
@@ -773,6 +831,22 @@ class MonteCarloConfig(ScenarioConfigModel):
         return self.num_simulations
 
 
+class InstallmentLoan(ScenarioConfigModel):
+    """Outstanding principal at the opening of the first projection year."""
+    name: str = Field(min_length=1)
+    balance: float = Field(gt=0)
+    annual_rate: float = Field(ge=0, le=1)
+    remaining_months: int = Field(gt=0, le=1200)
+    collateral_asset: str | None = None
+
+    @property
+    def monthly_payment(self) -> float:
+        rate = self.annual_rate / 12
+        if rate == 0:
+            return self.balance / self.remaining_months
+        return self.balance * rate / -math.expm1(-self.remaining_months * math.log1p(rate))
+
+
 class Scenario(ScenarioConfigModel):
     """A complete financial scenario configuration."""
 
@@ -786,6 +860,7 @@ class Scenario(ScenarioConfigModel):
     )
     income_sources: list[IncomeSource] = Field(default_factory=list)
     assets: list[Asset] = Field(default_factory=list)
+    liabilities: list[InstallmentLoan] = Field(default_factory=list)
     expenses: list[Expense] = Field(default_factory=list)
     life_events: list[LifeEvent] = Field(default_factory=list)
     assumptions: Assumptions = Field(default_factory=Assumptions)
@@ -837,6 +912,29 @@ class Scenario(ScenarioConfigModel):
 
         valid_owners = set(person_names)
         assets_by_name = {asset.name: asset for asset in self.assets}
+        for account in [*(expense.funding_account for expense in self.expenses),
+                        *(event.details.get("funding_account") for event in self.life_events)]:
+            if account is not None:
+                asset = assets_by_name.get(account)
+                if not asset or asset.type != "taxable" or not asset.liquid or asset.is_primary_residence:
+                    raise ValueError("A goal funding account must name a liquid taxable account")
+        loan_names = [loan.name for loan in self.liabilities]
+        for event in self.life_events:
+            if event.type != "asset_purchase":
+                continue
+            if event.details.get("financing"):
+                loan_names.append(f"{event.details.get('asset_name', 'New Asset')} financing")
+            if event.details.get("shortfall_loan"):
+                loan_names.append(event.details["shortfall_loan"]["name"])
+        if len(set(loan_names)) != len(loan_names):
+            raise ValueError("liability names must be unique")
+        for loan in self.liabilities:
+            if loan.collateral_asset is not None and loan.collateral_asset not in assets_by_name:
+                raise ValueError("loan collateral_asset must name a configured asset")
+        spouse = self.assumptions.spouse_name
+        if spouse is not None and (spouse not in valid_owners or spouse == self.person.name
+                                   or self.assumptions.filing_status != "married_joint"):
+            raise ValueError("spouse_name requires a different household member and married_joint filing status")
         for field_name in ("income_sources", "assets"):
             for item in getattr(self, field_name):
                 if item.owner is not None and item.owner not in valid_owners:
@@ -884,7 +982,7 @@ class Scenario(ScenarioConfigModel):
                         f"asset purchase source_asset {source_name!r} must match an asset name"
                     )
                 source_name_lower = purchase_source.name.lower()
-                cash_like = purchase_source.market_exposed is False or any(
+                cash_like = not purchase_source.market_exposed if purchase_source.market_exposed is not None else any(
                     token in source_name_lower
                     for token in ("cash", "saving", "checking")
                 )
@@ -905,6 +1003,10 @@ class Scenario(ScenarioConfigModel):
                 "projection end age must not precede the primary person's age "
                 "at the start year"
             )
+        if self.assumptions.policy_calendar == "published" and self.start_year < 2026:
+            raise ValueError("published policy is available for start years from 2026 onward")
+        if self.simulation_years < 0:
+            raise ValueError("projection end year must not precede the start year")
         return self
 
     @property
@@ -918,6 +1020,65 @@ class Scenario(ScenarioConfigModel):
                 for person in (self.person, *self.household_members)
             )
         return end_year - self.start_year
+
+
+class PurchaseFinding(BaseModel):
+    event_index: int
+    event_name: str
+    year: int
+    month: int
+    cost: float
+    available: float
+    gap: float
+    action: Literal["skipped", "financed"]
+    loan_name: str | None = None
+
+
+class LoanYear(BaseModel):
+    opening_balance: float
+    borrowed: float = 0.0
+    principal_paid: float = 0.0
+    interest_paid: float = 0.0
+    closing_balance: float
+
+
+class GoalFunding(BaseModel):
+    """Annual goal cost and sources, net of any tax on designated account sales."""
+    name: str
+    kind: Literal["expense", "purchase"] = "expense"
+    cost: float
+    source_account: str | None = None
+    from_account: float = 0.0
+    from_household: float = 0.0
+    unfunded: float = 0.0
+    source_gap: float = 0.0
+    planned_financing: float = 0.0
+    gap_financing: float = 0.0
+
+
+class YearlyLedger(BaseModel):
+    """Annual wealth reconciliation, with internal transfers separately itemized."""
+    opening_net_worth: float
+    income: float
+    investment_growth: float
+    event_asset_change: float
+    spending: float
+    taxes: float
+    closing_net_worth: float
+    contributions_by_account: dict[str, float]
+    withdrawals_by_account: dict[str, float]
+    income_by_source: dict[str, float]
+    spending_by_item: dict[str, float] = Field(default_factory=dict)
+    healthcare_spending: float = 0.0
+    goal_funding: list[GoalFunding] = Field(default_factory=list)
+    skipped_purchases: list[str]
+    purchase_findings: list[PurchaseFinding] = Field(default_factory=list)
+    required_distributions: dict[str, float]
+    loan_principal_repaid: float
+    loan_interest_paid: float
+    filing_status: str
+    policy_year: int
+    policy_projected: bool
 
 
 class YearlySnapshot(BaseModel):
@@ -974,12 +1135,19 @@ class YearlySnapshot(BaseModel):
         default=0.0,
         description="Post-tax investable FIRE capital, net of shortfall debt",
     )
+    fire_capital_target: float | None = Field(
+        default=None,
+        description="25 times this year's nominal spending reference under the scenario's FIRE policy.",
+    )
     primary_residence_equity: float = Field(
         default=0.0,
-        ge=0.0,
         description="Retained primary-residence equity excluded from FIRE capital",
     )
     cumulative_taxes_paid: float = 0.0
+    price_index: float = 1.0
+    liabilities: dict[str, float] = Field(default_factory=dict)
+    ledger: YearlyLedger | None = None
+    loan_activity: dict[str, LoanYear] = Field(default_factory=dict)
 
 
 class SimulationResult(BaseModel):
@@ -1023,6 +1191,10 @@ class MonteCarloSnapshot(BaseModel):
             "Configured percentile rank -> cross-sectional net worth for this year"
         ),
     )
+    start_year_net_worth_percentiles: dict[int, float] | None = Field(
+        default=None,
+        description="Optional percentiles after deflating each completed path by its own price index.",
+    )
     # Other aggregated metrics
     gross_income_median: float = Field(
         description="Median total gross cash inflow across simulation paths"
@@ -1034,6 +1206,8 @@ class MonteCarloSnapshot(BaseModel):
         ge=0.0,
         description="Median cumulative unfunded-spending liability",
     )
+    first_shortfall_paths: int = Field(default=0, ge=0)
+    shortfall_debt_median_among_affected: float | None = Field(default=None, ge=0)
     probability_of_shortfall: float = Field(
         default=0.0,
         ge=0.0,
@@ -1051,9 +1225,43 @@ class MilestoneProbability(BaseModel):
     probability_by_target: float | None = None  # Probability of reaching by target year
     target_year: int | None = None  # The target year (e.g., retirement year)
     target_age: int | None = None  # The target age for context
-    median_year: int | None = None  # Year when 50% of runs achieve it
+    median_year: int | None = None  # Timing percentiles among paths reaching the milestone
     p10_year: int | None = None  # Year when 10% of runs achieve it (early achievers)
     p90_year: int | None = None  # Year when 90% of runs achieve it (late achievers)
+
+
+class PurchaseFundingFailure(BaseModel):
+    """Funding outcome for an event. Amounts summarize affected paths."""
+
+    event_index: int
+    event_name: str
+    year: int
+    month: int
+    cost: float
+    required: float
+    available: float
+    action: str = "stop"
+    loan_name: str | None = None
+    path_count: int = Field(ge=1)
+    median_funding_gap: float = Field(ge=0)
+
+    @property
+    def gap(self) -> float:
+        return self.median_funding_gap
+
+
+class MonteCarloLoanYear(BaseModel):
+    """Annual gap-loan activity across paths that completed the projection."""
+
+    year: int
+    originated_paths: int
+    median_new_principal: float | None
+    paths_with_closing_balance: int
+    share_with_closing_balance: float
+    median_balance_among_outstanding: float | None
+    mean_closing_balance: float
+    mean_principal_paid: float
+    mean_interest_paid: float
 
 
 class MonteCarloResult(BaseModel):
@@ -1064,5 +1272,19 @@ class MonteCarloResult(BaseModel):
     snapshots: list[MonteCarloSnapshot]
     milestone_probabilities: list[MilestoneProbability]
     final_net_worth_distribution: list[float]  # All final net worth values
-    lifetime_solvency_probability: float = Field(default=0.0, ge=0.0, le=1.0)
+    seed: int | None = None
+    gap_loan_history: dict[str, list[MonteCarloLoanYear]] = Field(default_factory=dict)
+    resolved_purchase_findings: list[PurchaseFundingFailure] = Field(default_factory=list)
+    purchase_funding_failures: list[PurchaseFundingFailure] = Field(default_factory=list)
+    shortfall_paths: int = Field(default=0, ge=0)
+    median_peak_shortfall_among_affected: float | None = Field(default=None, ge=0)
+    lifetime_solvency_probability: float = Field(
+        default=0.0, ge=0.0, le=1.0,
+        description="Share of all attempted paths that complete the projection without a funding shortfall.",
+    )
+
     nominal_dollars: bool = True
+
+    @property
+    def completed_paths(self) -> int:
+        return len(self.final_net_worth_distribution)

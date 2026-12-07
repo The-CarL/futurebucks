@@ -20,7 +20,7 @@ retirement-planning checks.
   Social Security inputs, retirement accounts, and per-earner payroll-tax caps.
 - A lifetime projection ending at the latest modeled household member's death year by default,
   or at an explicit primary-person `projection_end_age` override.
-- Annual income, category-specific inflation, spending, 2026-base-year federal/NC taxes,
+- Annual income, category-specific inflation, spending, filing-status-aware federal/NC taxes,
   retirement contributions, liquid-asset withdrawals, retirement withdrawals after the
   configured access age, and an explicit shortfall liability when spending cannot be funded.
 - Month-aware job, expense, windfall, purchase, child, and retirement events.
@@ -28,33 +28,84 @@ retirement-planning checks.
   are illiquid or excluded by policy.
 - Monte Carlo sampling with a reproducible seed, correlated market returns, probabilistic life
   events, and per-year percentile and shortfall results.
-- Streamlit scenario editing, comparison, sensitivity analysis, and result-state invalidation when
-  inputs change.
+- A local lifetime planner with editable named scenarios, goal funding, annual cash flow,
+  actual-versus-forecast balances, sensitivity rankings, two-input matrices and market stress tests.
+  The classic Streamlit interface is also available.
 
-All displayed dollars are nominal. A value in a future year includes the modeled inflation and
-growth between the scenario start and that year; it is not expressed in today's purchasing power.
+Results can be viewed in nominal dollars or in the purchasing power of the scenario's start year.
+The annual general price index converts each year's amounts. Purchase decisions always show the actual nominal cash needed in the purchase month.
 
 ## Quick start from a clean clone
 
-FutureBucks requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
+Use Python 3.12 and [uv](https://docs.astral.sh/uv/). Building the browser interface from
+source also requires Node.js 24 and npm. Installed wheels include the browser interface.
 
 ```bash
 git clone <repository-url> futurebucks
 cd futurebucks
-uv sync --extra dev
-mkdir -p scenarios
+uv sync --extra dev --locked
+npm --prefix web ci
+npm --prefix web run build
+uv run futurebucks
 ```
 
-Create `scenarios/my_plan.yaml` from the minimal contract below, then start the local app:
+The planner opens at `http://127.0.0.1:8501`. Choose a saved household or the bundled public
+starter. Open **Scenarios** to create a blank plan, duplicate an existing one, edit
+assumptions or designate your household baseline. Use
+`futurebucks --headless --port 8502` to choose another local port without opening a browser.
 
-```bash
-uv run streamlit run src/futurebucks/app.py --server.address 127.0.0.1
-```
+The net-worth chart marks household events, each person's retirement, the first portfolio
+draw and the first FIRE screen pass. **Around retirement** zooms all three charts to the
+five years either side of the primary retirement date. Select a year to inspect income,
+spending, taxes, withdrawals and the investments available to fund retirement. The deterministic view includes withdrawals by
+account and a reconciliation from opening to closing net worth. Required distributions are
+already included in gross withdrawals.
 
-Open the local address printed by Streamlit (normally `http://127.0.0.1:8501`). On a clean clone,
-the scenario list is intentionally empty until you create a private YAML file or click **Load
-Sample Scenarios**. The bundled starter example is copied into `scenarios/` without overwriting an
-existing file; replace all generic sample inputs before relying on its output.
+**Goals & events** edits dates, expense amounts, designated funding accounts, windfall
+liquidity and planned financing. A named liquid account can fund an expense even during
+a surplus year. The annual goal report shows contributions from that account, the pooled
+household budget, financing and remaining unmet spending. A required purchase that stops
+the deterministic forecast offers a separately saved alternative to remove it or finance its gap.
+
+**Cash flow** charts sources and uses or spending by purpose. Inspect a year for income
+by source, goal costs, loan principal and interest, tax components, contributions and
+withdrawals by account. Start-year dollars apply that year's accumulated inflation.
+**Actual progress** fixes one version of the deterministic forecast per named plan and
+compares dated balances entered by the household to its original year-end nominal targets.
+Recorded balances can be corrected; subsequent scenario edits preserve the fixed forecast.
+
+**Compare plans** displays changes to effective assumptions and events alongside differences
+in wealth, funding, withdrawals and milestone timing. The Monte Carlo comparison saves
+both input snapshots using the same seed and path count. Different accounts or events can
+give random draws different assignments. **Sensitivity & Monte Carlo** includes ranked
+single-input changes, a two-input grid and market stress tests. A retirement-year shock
+replaces that year's return on market-exposed accounts. Persistent lower returns subtract
+percentage points each applicable year. Save a stress as a separate named scenario to
+keep it in `assumptions.market_stress`.
+
+Run a baseline simulation or compare
+it with a change to one account's expected return or selected equity payout dates. The two
+projections share the same random paths. Start-year dollars use each path's cumulative
+general inflation before calculating percentiles. The band shows financial outcomes among
+paths that reached the end of the projection. The findings identify paths that stopped at
+an underfunded purchase. Removing a purchase or financing its gap starts a new saved run.
+Cash-flow and FIRE-capital charts in simulated runs show annual means among completed
+paths. The first-draw date is the median among completed paths that drew from investments.
+The FIRE date is the median among completed paths that passed the screen. The share
+that funded every year includes all attempts in its denominator. When a projection ends
+before the last household member's life-expectancy year, funding is assessed only through
+the selected horizon.
+
+History uses local SQLite storage. Each run records its scenario snapshot, simulation settings,
+seed and engine revision. Set `FUTUREBUCKS_HISTORY_DB` to an absolute file path to override the
+default database location. Scenario files remain the editable source for new runs.
+Earlier runs retain the results they originally recorded. Replaying their saved inputs creates
+a separate run with the original seed and assumptions and the current engine.
+
+Open the classic interface with `uv run futurebucks --classic`. The editor’s **Apply and run**
+makes a draft active for deterministic, Monte Carlo, and sensitivity
+analysis. **Save** updates the opened file. **Save As** writes to a chosen filename. Plan comparisons
+identify each file and let you select a common calendar year.
 
 ## Minimal household scenario
 
@@ -119,7 +170,9 @@ assumptions:
   market_return_stddev: 0.15
   asset_return_correlation: 0.75
   state: "NC"
-  state_tax_rate: 0.0399
+  filing_status: "single"
+  policy_calendar: "published"
+  required_distributions: true
   retirement_withdrawal_tax_rate: 0.20
   social_security_taxable_fraction: 0.85
   fire_expense_basis: "max"
@@ -204,6 +257,12 @@ Recurring expenses can use `general`, `healthcare`, `education`, or `housing` in
 bounded by year and month. Mark fixed nominal payments, such as a fixed-rate mortgage payment,
 with `inflation_adjusted: false`.
 
+Set `healthcare.hsa_eligible: false` for coverage that disallows new HSA contributions.
+Self-only and family coverage have separate contribution limits. Covered cost sharing is capped at
+the configured out-of-pocket maximum, with premiums added separately. With a cash-flow deficit,
+an established HSA can fund qualified cost sharing before age 65. Use `hsa_qualified: true` on
+a recurring expense when it qualifies, and avoid also entering the amount in the healthcare block.
+
 An optional household `healthcare` block models employer coverage, post-employer marketplace or
 COBRA costs, per-person Medicare-era costs, and an optional long-term-care cost. These are planning
 inputs, not premium quotes. Avoid also including the same insurance cost as a recurring expense.
@@ -230,14 +289,63 @@ Positive net windfalls enter that year's non-taxable cash flow and are allocated
 event/return loop; they are not deposited into the target in the event month and do not earn a
 current-year return. A negative net windfall is an event-month draw from its required target.
 
-An `asset_purchase` must be fully funded by a named liquid, non-market-exposed taxable cash
-account. The purchase is applied before the return for its event month, so the source earns returns
-only through the preceding month on cash that is spent. The newly created asset has no configured
-return policy and stays at its declared value in later projections. Sell or transfer investments
-to cash explicitly before a purchase. Capital-gains and asset-sale taxation remain planning-level
-approximations, not tax-lot accounting.
+### Purchases and loans
+
+An `asset_purchase` draws from its named liquid cash account before the return for the event month.
+Enter the full purchase price in `cost` and the value you want to carry in net worth in `asset_value`.
+The asset value defaults to cost and stays fixed. Use zero for a purchase you want to treat as
+consumption. Set `reserve_cash: true` to earmark available taxable savings in the purchase account.
+
+When a required purchase exceeds available cash, the app shows the purchase, date, cost, available
+cash and gap. The runner can **stop the analysis**, **remove the purchase** from the draft, or
+**finance the gap**. Financing asks for a loan name, APR and term. Each affected path borrows
+its own gap. A path with sufficient cash takes out no gap loan. The decision updates the draft
+and replays the analysis. Save the scenario to keep the change.
+
+```yaml
+life_events:
+  - name: Replace car
+    year: 2030
+    month: 6
+    type: asset_purchase
+    details:
+      asset_name: Car
+      source_asset: Cash savings
+      cost: 25000
+      asset_value: 20000
+      reserve_cash: true
+      on_shortfall: stop
+```
+
+The default is `on_shortfall: stop`. To retain a purchase only on paths that can afford it, set
+`on_shortfall: skip`. To authorize financing in YAML, use `on_shortfall: finance` with
+`shortfall_loan: {name: Car gap, annual_rate: 0.06, term_months: 36}`. For planned financing
+that applies even when cash is ample, set `financing: {principal: 15000, annual_rate: 0.06,
+term_months: 48}` in the purchase details. The cash requirement then equals price less financed
+principal. A gap loan can cover any remaining deficit. Set `is_primary_residence: true` for
+a retained home purchase.
+
+Existing mortgages and other fixed-rate installment loans are opening liabilities. Each payment
+splits into principal and interest. Enter a linked property's gross asset value and remove any
+recurring expense that duplicates the loan payment. Property taxes and insurance can remain
+separate expenses. A purchase loan's first payment falls in the month after it originates.
+
+```yaml
+liabilities:
+  - name: Home mortgage
+    balance: 240000
+    annual_rate: 0.045
+    remaining_months: 240
+    collateral_asset: Home
+```
 
 ## Reading the results
+
+The yearly reconciliation explains the change from opening to closing net worth using income,
+investment growth, event-related changes in asset value, spending and taxes. Account contributions,
+withdrawals, required distributions and loan principal are internal movements. Loan activity shows
+opening balance, new borrowing, principal and interest paid, and closing balance for each debt.
+Shortfall debt separately measures spending for which the household found no funding.
 
 ### Lifetime solvency
 
@@ -262,7 +370,7 @@ Other expense policies are `first_year`, `current`, and `target` (with
 spending cuts look like readiness and should be used only for a specific sensitivity test.
 
 Passing the FIRE screen does not model a dynamic withdrawal strategy, sequence-aware spending
-rules, fees, RMDs, or every tax consequence. Treat “FIRE achieved” and its Monte Carlo probability
+rules, fees, or every tax consequence. Treat “FIRE achieved” and its Monte Carlo probability
 as screening outputs, not guarantees of sustainable retirement.
 
 ### Monte Carlo
@@ -289,21 +397,36 @@ asset returns, and event occurrence:
   means reached by the primary person's configured retirement year. Neither is the same as
   lifetime solvency probability.
 
-## Tax-policy baseline
+A failed required purchase counts against the share of all attempted paths that funded the plan.
+Wealth percentiles, milestone dates and annual spending-shortfall statistics describe completed paths.
+The app reports purchase failures separately and reuses the run seed after a decision. By-retirement
+probabilities require an observed target date. Sensitivity analysis labels infeasible variations,
+unreached milestones and undefined savings rates alongside their reasons.
 
-The engine uses a Married Filing Jointly planning baseline for tax year 2026: federal brackets and
-the $32,200 standard deduction, $24,500 401k and $7,500 IRA limits, the $184,500 Social Security
-wage base, and a 3.99% default NC income-tax rate. See the primary sources for the
-[2026 federal adjustments](https://www.irs.gov/newsroom/irs-releases-tax-inflation-adjustments-for-tax-year-2026-including-amendments-from-the-one-big-beautiful-bill),
-[retirement-plan limits](https://www.irs.gov/retirement-plans/cola-increases-for-dollar-limitations-on-benefits-and-contributions),
-[HSA limits](https://www.irs.gov/irb/2025-21_IRB),
-[Social Security wage base](https://www.ssa.gov/oact/cola/cbb.html), and
-[North Carolina guidance](https://www.ncdor.gov/income-tax-withholding-tables-and-instructions-employers/open).
+## Tax and retirement assumptions
 
-Future tax brackets and limits are projected by general inflation; this is a model policy, not a
-claim about future law. The engine does not provide a return-level calculation and omits many
-items, including filing-status choice, credits, itemized deductions, AMT, NIIT, detailed state
-rules, and full Social Security taxation.
+Set `policy_calendar: published` to use published federal schedules for
+2026 and 2027, then projects beyond the latest table using general inflation. The yearly ledger
+displays the filing status, policy year and whether it was projected. Plans use
+`2026_baseline` when this setting is omitted. An explicit `state_tax_rate` pins that rate.
+Published NC mode follows the enacted schedule when the override is omitted and excludes federally
+taxable Social Security from state taxable income. [Federal schedules](https://www.irs.gov/irb/2026-48_irb)
+· [Retirement limits](https://www.irs.gov/retirement-plans/cola-increases-for-dollar-limitations-on-benefits-and-contributions)
+· [SSA wage base](https://www.ssa.gov/oact/COLA/cbb.html)
+· [North Carolina rate legislation](https://www.ncleg.gov/Legislation/SummariesPublication/Summary/2026/11/S257-SMSV-136%28sl%29-v-4)
+
+Choose `filing_status: single` or `married_joint`. For a couple, set `spouse_name` to the named
+household member to file jointly through the first death year and switch to single the following year.
+This is an explicit survivor assumption. Dependents, qualifying surviving spouse status and inherited
+accounts can require different treatment.
+
+Enable `required_distributions: true` to model owner-lifetime RMDs from traditional IRAs and
+pre-tax 401(k)s. Prior December balances and IRS Uniform Lifetime Table III determine each year's
+withdrawal, limited to available assets. The model takes it in the distribution year, taxes it as
+ordinary income, and routes cash through the household budget. It assumes the uniform table applies
+and that 401(k) RMDs are not delayed for current employment. Inherited accounts, first-year deferral,
+and the separate younger-spouse table are outside this approximation.
+[IRS Publication 590-B](https://www.irs.gov/publications/p590b) · [IRS HSA guidance](https://www.irs.gov/publications/p969)
 
 ## Privacy and deployment boundary
 
@@ -318,9 +441,8 @@ explicitly exclude private `scenarios/` and local `.claude/` state.
 
 Gitignore and filesystem permissions are safeguards, not encryption. Scenario values still exist
 on disk, in process memory, and in browser/app state. Do not commit private YAML under another
-directory or paste it into issue logs. The UI fails closed unless Streamlit has an explicit
-`localhost`, `127.0.0.1`, or `::1` server address; use the quick-start command above. This guard is
-not a substitute for the controls required by a public service.
+directory or paste it into issue logs. Both launchers bind to loopback. The run-history database
+also contains private scenario snapshots and financial results.
 
 Public deployment would additionally require authentication and authorization, encrypted storage
 and transport, tenant isolation, secret management, backup/retention policy, rate limiting,
@@ -332,13 +454,25 @@ reviewed privacy/security posture. Those controls are outside the current projec
 Install the locked development environment and run the same checks as CI:
 
 ```bash
-uv sync --extra dev --frozen
+uv sync --extra dev --locked
+npm --prefix web ci
+uv run python scripts/export_planner_openapi.py web/openapi.json
+npm --prefix web run generate:api
+npm --prefix web run build
+(cd web && npx playwright install --only-shell chromium)
+uv run npm --prefix web run test:ux
 uv run pytest
 uv run ruff check .
 uv run mypy
 uv export --frozen --no-dev --no-emit-project | uvx pip-audit --disable-pip -r /dev/stdin
 uv build
 ```
+
+The browser tests start a local planner with disposable households and run history. They exercise
+cash-flow bars with a mouse, keyboard, and touch, check wealth-chart milestones against their years,
+and read the sensitivity grid at phone width. They verify that recorded balances and forecasts
+show their own dates. Other workflows cover switching experiments, recovering drafts, opening
+missing scenario or comparison links, and reopening a saved simulation.
 
 The initial mypy baseline covers the financial models and engine. The dynamic Streamlit session
 state and mutable sensitivity-analysis boundary are explicitly excluded in `pyproject.toml` until
@@ -350,23 +484,21 @@ from distribution artifacts.
 
 ## Known planning approximations
 
-- Federal tax uses an MFJ baseline and state income tax is a configurable flat-rate approximation.
+- Federal tax supports single and joint filing, with a configurable flat-rate state estimate.
 - Social Security benefits are user inputs; the engine does not estimate a person's SSA record or
   optimize claiming strategy.
 - Long-term capital gains use simplified annual stacking, and taxable withdrawals without an
   explicit basis use a conservative fallback assumption. No tax-lot history is maintained.
 - Pre-tax retirement withdrawals use a configurable effective tax haircut. Roth ordering,
-  conversions, early-access exceptions, penalties, RMDs, and inherited-account rules are omitted.
+  conversions, early-access exceptions, penalties and inherited-account rules are omitted.
 - Contributions are a deterministic priority policy, not an employer-plan, match, benefit, or tax
   optimizer. Traditional IRA contributions are not automatically allocated.
-- Real estate has no mortgage amortization, transaction costs, maintenance model, or sale-tax
-  calculation. Financed purchases require an explicit liability model and are not inferred.
+- Installment loans use a fixed rate and level monthly payments. Variable rates, escrow, refinancing, transaction costs and property-sale taxation need separate assumptions.
 - Market shocks use a constant correlation and configured marginal distributions; there are no
   regimes, autocorrelation, fees, behavioral responses, or dynamic asset allocation.
 - Event probabilities are independent Bernoulli decisions unless dependency is represented in
   separate scenarios. Mortality is a fixed horizon, not a random variable.
-- Death stops person-specific income and healthcare inputs, but household spending and survivor
-  tax/benefit policy do not change automatically; represent those changes explicitly.
+- Death stops person-specific income and healthcare inputs. Household spending and survivor benefits require explicit assumptions.
 - Healthcare and long-term-care inputs are simplified household estimates and do not model plan
   networks, subsidies, IRMAA, or claim-level spending.
 

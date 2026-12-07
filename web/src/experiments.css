@@ -1,0 +1,45 @@
+.experiments,.simulation-risk {background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:clamp(16px,2.3vw,30px);min-width:0}
+.experiments h2,.simulation-risk h2 {font-size:clamp(1.5rem,3vw,2rem);line-height:1.15}
+.experiments h3,.experiment-output h3,.risk-case h4 {margin:0 0 9px}
+.experiment-tabs {display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 22px}
+.experiment-tabs [aria-pressed=true] {background:var(--forest);color:white}
+.experiment-controls {display:grid;gap:12px}
+.experiment-controls>label,.experiment-controls>button {justify-self:start}
+.experiment-controls>label {width:min(100%,270px)}
+.experiment-controls .hint,.experiment-output p,.experiment-assumptions p,.risk-case>p {font-size:.9rem;color:#475b50}
+.experiments .settings {padding:0}
+.experiments .settings h2 {font-family:inherit;font-size:1.05rem;font-weight:650}
+.experiment-assumptions,.experiment-output,.simulation-risk {margin-top:18px}
+.experiment-assumptions summary {font-weight:600}
+.experiment-assumptions p,.risk-case>p,.experiment-assumptions table {margin-top:8px}
+.axis-pair,.experiment-controls .field-pair,.stress-save {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:end}
+.experiment-axis {min-width:0;border:1px solid var(--line);border-radius:7px;padding:10px;display:grid;gap:8px}
+.experiment-axis legend {padding:0 5px}
+.risk-table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:.88rem}
+.risk-table th,.risk-table td {padding:7px 6px;text-align:right;border-bottom:1px solid var(--line)}
+.risk-table th:first-child,.risk-table caption {text-align:left}
+.risk-table small {display:block;font-weight:400}
+.risk-bar {position:relative;min-width:80px;height:12px;background:linear-gradient(90deg,transparent 49.6%,#819486 49.6% 50.4%,transparent 50.4%)}
+.risk-bar i {position:absolute;top:3px;height:7px;background:#438166;border-radius:2px}
+.experiment-output>details {margin-top:10px}
+.experiment-output>.table-scroll,.experiment-assumptions>.table-scroll {max-width:100%;overflow-x:auto}
+.matrix th,.matrix td {white-space:nowrap}
+.matrix th:first-child {position:sticky;left:0;background:var(--paper);border-right:1px solid var(--line)}
+.experiment-output .table-scroll:has(.matrix),.experiment-output .stress-outcomes {max-height:none}
+.stress-save {grid-template-columns:minmax(130px,300px) auto;justify-content:start;margin-top:14px}
+.experiment-chart-heading {display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.risk-case {margin-top:12px}
+.risk-case h4 {font-size:1rem}
+.risk-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px 0;border-block:1px solid var(--line)}
+.risk-stats div {display:grid;gap:2px}
+.risk-stats span,.risk-stats small {font-size:.79rem}
+.risk-stats strong {font-size:1.25rem}
+@media(max-width:600px) {
+  .matrix {width:max-content;min-width:100%}
+  .ranked-drivers tr>:nth-child(3) {display:none}
+  .experiment-output .ranked-drivers {max-height:none}
+  .axis-pair,.experiment-controls>.field-pair,.stress-save {grid-template-columns:minmax(0,1fr)}
+  .risk-stats {grid-template-columns:1fr}
+  .risk-stats div {grid-template-columns:minmax(130px,1.5fr) auto;align-items:center}
+  .risk-stats small {grid-column:1 / -1}
+}

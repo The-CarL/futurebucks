@@ -377,7 +377,8 @@ def test_compact_monte_carlo_exactly_matches_legacy_aggregation():
     legacy = _aggregate_results(scenario, legacy_results, config.percentiles)
     compact = run_monte_carlo(scenario, config)
 
-    assert compact.model_dump() == legacy.model_dump()
+    assert compact.seed == config.seed
+    assert compact.model_dump(exclude={"seed"}) == legacy.model_dump(exclude={"seed"})
     assert list(compact.snapshots[0].net_worth_percentiles) == [5, 50, 95]
 
 

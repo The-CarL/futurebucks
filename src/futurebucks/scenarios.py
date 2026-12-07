@@ -1,6 +1,9 @@
 """Scenario loading, saving, and management."""
 
 import errno
+from collections.abc import Iterator
+from contextlib import contextmanager
+from hashlib import sha256
 import os
 import secrets
 import stat
@@ -175,13 +178,14 @@ def _read_confined_file(
     directory: Path,
     *,
     make_private: bool = False,
+    pinned_directory: int | None = None,
 ) -> bytes:
     """Read a direct regular file relative to a pinned, non-symlink root."""
     safe_filename = _validate_scenario_filename(filename)
     filepath = directory / safe_filename
 
     if _HAS_SECURE_DIR_FD:
-        directory_fd = _open_directory_fd(directory)
+        directory_fd = os.dup(pinned_directory) if pinned_directory is not None else _open_directory_fd(directory)
         assert directory_fd is not None
         file_descriptor = -1
         try:
@@ -280,6 +284,7 @@ def _atomic_write(
     content: bytes,
     *,
     overwrite: bool = True,
+    pinned_directory: int | None = None,
 ) -> bool:
     """Atomically publish a private file relative to a pinned directory."""
     safe_filename = _validate_scenario_filename(filename)
@@ -290,7 +295,7 @@ def _atomic_write(
             overwrite=overwrite,
         )
 
-    directory_fd = _open_directory_fd(directory)
+    directory_fd = os.dup(pinned_directory) if pinned_directory is not None else _open_directory_fd(directory)
     assert directory_fd is not None
     temp_name: str | None = None
     file_descriptor = -1
@@ -433,7 +438,7 @@ def list_sample_scenarios() -> list[str]:
     return _yaml_filenames(get_sample_scenarios_dir())
 
 
-def load_scenario(filename: str, from_samples: bool = False) -> Scenario:
+def load_scenario_document(filename: str, from_samples: bool = False) -> tuple[Scenario, str]:
     """Load a scenario from a YAML file.
 
     Args:
@@ -449,21 +454,65 @@ def load_scenario(filename: str, from_samples: bool = False) -> Scenario:
     """
     directory = get_sample_scenarios_dir() if from_samples else get_scenarios_dir()
     filepath = _scenario_path(directory, filename)
-    data = yaml.safe_load(
-        _read_confined_file(
-            filepath.name,
-            directory,
-            make_private=not from_samples,
-        ).decode("utf-8")
-    )
+    content = _read_confined_file(
+        filepath.name, directory, make_private=not from_samples
+    ).decode("utf-8")
+    data = yaml.safe_load(content)
 
     if data is None:
         raise ValueError(f"Empty scenario file: {filepath}")
 
-    return Scenario.model_validate(data)
+    return Scenario.model_validate(data), content
 
 
-def save_scenario(scenario: Scenario, filename: str) -> Path:
+def load_scenario(filename: str, from_samples: bool = False) -> Scenario:
+    """Load validated scenario inputs from private or bundled storage."""
+    scenario, _ = load_scenario_document(filename, from_samples)
+    return scenario
+
+
+class ScenarioRevisionConflict(ValueError):
+    """The document no longer matches the version the editor opened."""
+
+
+@contextmanager
+def _scenario_write_lock(directory: Path) -> Iterator[int | None]:
+    """Serialize revision checks and writes across planner instances and classic saves."""
+    if sys.platform != "win32":
+        import fcntl
+
+        descriptor = _open_directory_fd(directory)
+        assert descriptor is not None
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield descriptor
+        finally:
+            os.close(descriptor)
+    else:
+        import msvcrt
+
+        _assert_safe_directory_path(directory)
+        lock = directory / ".futurebucks-write.lock"
+        if lock.is_symlink():
+            raise ValueError("The scenario write lock must be a regular file.")
+        with lock.open("a+b") as handle:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield None
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def save_scenario(
+    scenario: Scenario,
+    filename: str,
+    *,
+    overwrite: bool = True,
+    source_yaml: str | None = None,
+    expected_revision: str | None = None,
+) -> Path:
     """Save a scenario to a YAML file.
 
     Args:
@@ -477,9 +526,21 @@ def save_scenario(scenario: Scenario, filename: str) -> Path:
     filepath = _scenario_path(scenarios_dir, filename, add_default_suffix=True)
     _secure_private_directory(scenarios_dir, create=True)
 
-    data = scenario.model_dump(exclude_none=True)
-    serialized = yaml.dump(data, default_flow_style=False, sort_keys=False).encode("utf-8")
-    _atomic_write(scenarios_dir, filepath.name, serialized)
+    if source_yaml is None:
+        source_yaml = scenario_to_yaml(scenario)
+    elif yaml_to_scenario(source_yaml) != scenario:
+        raise ValueError("Editor contents differ from the scenario being saved")
+    with _scenario_write_lock(scenarios_dir) as descriptor:
+        if expected_revision is not None:
+            try:
+                current = _read_confined_file(filepath.name, scenarios_dir, make_private=True, pinned_directory=descriptor)
+            except FileNotFoundError:
+                raise ScenarioRevisionConflict("The scenario was removed while you were editing it.") from None
+            if sha256(current).hexdigest() != expected_revision:
+                raise ScenarioRevisionConflict("The scenario changed since you opened it. Reopen it or save a new scenario.")
+        if not _atomic_write(scenarios_dir, filepath.name, source_yaml.encode("utf-8"), overwrite=overwrite,
+                             pinned_directory=descriptor):
+            raise FileExistsError(f"{filepath.name} already exists. Choose another filename.")
 
     return filepath
 
@@ -558,12 +619,16 @@ def delete_scenario(filename: str) -> bool:
     """
     scenarios_dir = get_scenarios_dir()
     safe_filename = _validate_scenario_filename(filename)
-    filepath = scenarios_dir / safe_filename
     if not _secure_private_directory(scenarios_dir, create=False):
         return False
+    with _scenario_write_lock(scenarios_dir) as descriptor:
+        return _unlink_scenario(scenarios_dir, safe_filename, descriptor)
 
+
+def _unlink_scenario(scenarios_dir: Path, safe_filename: str, pinned_directory: int | None) -> bool:
+    filepath = scenarios_dir / safe_filename
     if _HAS_SECURE_DIR_FD:
-        directory_fd = _open_directory_fd(scenarios_dir, missing_ok=True)
+        directory_fd = os.dup(pinned_directory) if pinned_directory is not None else _open_directory_fd(scenarios_dir, missing_ok=True)
         if directory_fd is None:
             return False
         try:

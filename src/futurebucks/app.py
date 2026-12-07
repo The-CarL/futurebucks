@@ -1,6 +1,8 @@
 """Streamlit application for FutureBucks financial simulation."""
 
 import hashlib
+import json
+import math
 from typing import Any, cast
 
 import pandas as pd
@@ -15,13 +17,15 @@ from futurebucks.models import (
 from futurebucks.scenarios import (
     list_scenarios,
     list_sample_scenarios,
-    load_scenario,
+    load_scenario_document,
     save_scenario,
     copy_samples_to_scenarios,
     scenario_to_yaml,
     yaml_to_scenario,
 )
-from futurebucks.simulation import run_simulation
+from futurebucks.simulation import UnderfundedPurchase, run_simulation
+from futurebucks.purchase_ui import PendingPurchase, prompt_for_purchase
+from futurebucks.policy import scenario_state_rate
 from futurebucks.monte_carlo import run_monte_carlo
 from futurebucks.charts import (
     net_worth_chart,
@@ -131,13 +135,20 @@ def _activate_scenario(
 ) -> str:
     """Make a scenario current and invalidate results from different inputs."""
     target = st.session_state if state is None else state
+    previous = target.get("loaded_scenario")
+    if previous is None or previous.monte_carlo != scenario.monte_carlo:
+        target["pending_mc_controls"] = (scenario.monte_carlo.enabled, scenario.monte_carlo.num_simulations)
     fingerprint = scenario_fingerprint(scenario)
     if target.get("active_scenario_fingerprint") != fingerprint:
         clear_analysis_state(target)
+        target.pop("purchase_pending", None)
+        target.pop("purchase_retry", None)
 
     target["loaded_scenario"] = scenario
     target["active_scenario_fingerprint"] = fingerprint
     target["yaml_editor_content"] = yaml_content
+    target["applied_yaml"] = yaml_content
+    target["draft_dirty"] = False
     if sync_editor_widget:
         # Sidebar actions execute before the editor widget is instantiated.
         target["yaml_editor"] = yaml_content
@@ -149,24 +160,38 @@ def _store_analysis_result(
     result: Any,
     scenario: Scenario,
     state: Any | None = None,
+    *,
+    settings: Any = None,
 ) -> None:
     """Bind an analysis result to the exact scenario inputs that produced it."""
     target = st.session_state if state is None else state
     target[result_key] = result
-    target[ANALYSIS_FINGERPRINT_KEYS[result_key]] = scenario_fingerprint(scenario)
+    target[ANALYSIS_FINGERPRINT_KEYS[result_key]] = _analysis_fingerprint(scenario, settings)
+
+
+def _analysis_fingerprint(scenario: Scenario, settings: Any) -> str:
+    fingerprint = scenario_fingerprint(scenario)
+    if settings is None:
+        return fingerprint
+    encoded = json.dumps(settings, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(f"{fingerprint}|{encoded}".encode()).hexdigest()
 
 
 def _current_analysis_result(
     result_key: str,
     scenario: Scenario | None,
     state: Any | None = None,
+    *,
+    settings: Any = None,
 ) -> Any | None:
     """Return a result only when it belongs to the exact current scenario."""
     if scenario is None:
         return None
     target = st.session_state if state is None else state
     result = target.get(result_key)
-    expected = scenario_fingerprint(scenario)
+    if target.get("draft_dirty"):
+        return None
+    expected = _analysis_fingerprint(scenario, settings)
     if result is None or target.get(ANALYSIS_FINGERPRINT_KEYS[result_key]) != expected:
         return None
     result_scenario_name = getattr(result, "scenario_name", scenario.name)
@@ -189,6 +214,7 @@ def _invalidate_changed_editor(
     ):
         clear_analysis_state(target)
         target["yaml_editor_content"] = editor_content
+        target["draft_dirty"] = editor_content != target.get("applied_yaml")
         return True
     return False
 
@@ -200,6 +226,8 @@ def _asset_capital_breakdown(scenario: Scenario, snapshot: Any) -> tuple[float, 
         balance = snapshot.assets.get(asset.name, 0.0)
         if getattr(asset, "is_primary_residence", False):
             retained_home += balance
+    if getattr(scenario, "liabilities", None):
+        retained_home = snapshot.primary_residence_equity
 
     # The snapshot is the source of truth for FIRE eligibility, including
     # liquidity exclusions and carried shortfall debt. Keep a fallback for
@@ -225,11 +253,13 @@ def _fire_display_expenses(
     scenario: Scenario,
     result: SimulationResult,
     reference_snapshot: Any,
-) -> tuple[float, float]:
+) -> tuple[float | None, float]:
     """Return start-year and reference-year expenses for the FIRE display."""
-    reference_price_factor = (
-        1 + scenario.assumptions.get_inflation_rate("general").mean
-    ) ** (reference_snapshot.year - scenario.start_year)
+    reference_price_factor = getattr(reference_snapshot, "price_index", None)
+    if reference_price_factor is None:
+        reference_price_factor = (
+            1 + scenario.assumptions.get_inflation_rate("general").mean
+        ) ** (reference_snapshot.year - scenario.start_year)
 
     if scenario.assumptions.fire_expense_basis == "current":
         # The current policy compares each snapshot with that same snapshot's
@@ -239,8 +269,10 @@ def _fire_display_expenses(
         start_year_expenses = (
             reference_expenses / reference_price_factor
             if reference_price_factor > 0
-            else reference_expenses
+            else None
         )
+        if start_year_expenses is not None and not math.isfinite(start_year_expenses):
+            start_year_expenses = None
     else:
         start_year_expenses = result.fire_target_expenses
         reference_expenses = start_year_expenses * reference_price_factor
@@ -263,7 +295,9 @@ def _household_lifetime_endpoint(scenario: Scenario) -> tuple[int, list[str]]:
 
 def _configured_opening_net_worth(scenario: Scenario) -> float:
     """Return net worth before any first-year income, spending, or returns."""
-    return sum(float(asset.balance) for asset in scenario.assets)
+    return sum(float(asset.balance) for asset in scenario.assets) - sum(
+        loan.balance for loan in getattr(scenario, "liabilities", [])
+    )
 
 
 def format_currency(value: float) -> str:
@@ -286,6 +320,14 @@ def init_session_state():
         st.session_state.comparison_results = []
     if "yaml_editor_content" not in st.session_state:
         st.session_state.yaml_editor_content = ""
+    st.session_state.setdefault("loaded_filename", None)
+    st.session_state.setdefault("applied_yaml", st.session_state.yaml_editor_content)
+    st.session_state.setdefault("draft_dirty", False)
+    st.session_state.setdefault("saved_yaml", None)
+    st.session_state.setdefault("comparison_selection", [])
+    st.session_state.setdefault("purchase_history", [])
+    st.session_state.setdefault("comparison_drafts", {})
+    st.session_state.setdefault("comparison_revisions", {})
     if "mc_result" not in st.session_state:
         st.session_state.mc_result = None
     if "mc_enabled" not in st.session_state:
@@ -307,6 +349,125 @@ def init_session_state():
     for fingerprint_key in ANALYSIS_FINGERPRINT_KEYS.values():
         if fingerprint_key not in st.session_state:
             st.session_state[fingerprint_key] = None
+
+
+def _queue_purchase_decision(
+    scenario: Scenario, finding: Any, *, analysis: str = "simulation_result",
+    settings: Any = None, affected_paths: int | None = None,
+    total_paths: int | None = None, seed: int | None = None,
+) -> None:
+    fields = ("event_index", "year", "month", "event_name", "cost", "required", "available", "gap")
+    values = {name: finding[name] if isinstance(finding, dict) else getattr(finding, name) for name in fields}
+    source = settings["file"] if analysis == "comparison" else st.session_state.loaded_filename
+    st.session_state.purchase_history = [entry for entry in st.session_state.purchase_history
+        if not (entry["file"] == source and entry["analysis"] == analysis
+                and entry["action"] == "stopped" and entry["event"] == values["event_name"]
+                and entry["year"] == values["year"])]
+    st.session_state.purchase_pending = PendingPurchase(
+        scenario=scenario, analysis=analysis, settings=settings, **values,
+        affected_paths=affected_paths, total_paths=total_paths, seed=seed,
+    )
+    st.rerun()
+
+
+def _run_applied_simulation(scenario: Scenario) -> None:
+    try:
+        _store_analysis_result("simulation_result", run_simulation(scenario), scenario)
+    except UnderfundedPurchase as finding:
+        _queue_purchase_decision(scenario, finding)
+
+
+def _run_mc(scenario: Scenario, config: MonteCarloConfig, seed: int | None = None) -> None:
+    replay = config if seed is None else config.model_copy(update={"seed": seed})
+    with st.spinner(f"Running {replay.effective_num_simulations:,} paths…"):
+        result = run_monte_carlo(scenario, replay)
+    settings = config.model_dump(mode="json")
+    _store_analysis_result("mc_result", result, scenario, settings=settings)
+    if result.purchase_funding_failures:
+        finding = result.purchase_funding_failures[0]
+        _queue_purchase_decision(scenario, finding, analysis="mc_result", settings=settings,
+                                 affected_paths=finding.path_count, total_paths=result.num_simulations,
+                                 seed=result.seed)
+
+
+def _compare_files(filenames: list[str]) -> None:
+    results = []
+    for filename in filenames:
+        try:
+            saved, source = load_scenario_document(filename)
+            scenario = st.session_state.comparison_drafts.get(filename, saved)
+            revision = st.session_state.comparison_revisions.get(filename, hashlib.sha256(source.encode()).hexdigest())
+            results.append((filename, run_simulation(scenario)))
+        except UnderfundedPurchase as finding:
+            _queue_purchase_decision(scenario, finding, analysis="comparison",
+                                     settings={"filenames": filenames, "file": filename, "revision": revision})
+        except (ValueError, OSError, ArithmeticError) as exc:
+            st.sidebar.error(f"Comparison failed for {filename}: {exc}")
+            st.session_state.comparison_results = []
+            return
+    st.session_state.comparison_results = results
+    st.session_state.comparison_selection = filenames
+
+
+def _purchase_decisions() -> None:
+    displayed = set()
+    for previous in st.session_state.purchase_history:
+        if previous["analysis"] == "comparison":
+            if previous["file"] not in st.session_state.get("comparison_files", []):
+                continue
+        elif previous["file"] != st.session_state.loaded_filename:
+            continue
+        identity = (previous["file"], previous["event"], previous["year"], previous.get("month"), previous["action"])
+        if identity in displayed:
+            continue
+        displayed.add(identity)
+        month = previous.get("month")
+        date = f"{previous['year']}-{month:02}" if month is not None else str(previous["year"])
+        source = previous.get("source_account", "designated purchase account")
+        message = (f"{previous['file']} · {previous['event']} ({date}) · {source} · purchase ${previous['cost']:,.2f}, "
+                   f"available ${previous['available']:,.2f}, gap ${previous['gap']:,.2f}.")
+        if previous["action"] == "stopped":
+            st.error(f"Analysis stopped · {message}")
+        else:
+            st.warning(f"Purchase decision · {previous['action']} · {message}")
+    pending = st.session_state.get("purchase_pending")
+    if pending is None:
+        return
+    if st.session_state.draft_dirty and pending.analysis != "comparison":
+        st.info("Apply the edited draft to refresh its purchase funding decision.")
+        return
+    decision = prompt_for_purchase(pending)
+    if decision is None:
+        return
+    action, changed = decision
+    st.session_state.pop("purchase_pending")
+    st.session_state.purchase_history.append({
+        "analysis": pending.analysis,
+        "file": pending.settings["file"] if pending.analysis == "comparison" else st.session_state.loaded_filename,
+        "event": pending.event_name, "year": pending.year, "month": pending.month,
+        "source_account": pending.source_account,
+        "cost": pending.cost, "available": pending.available, "gap": pending.gap, "action": action,
+    })
+    if action == "stopped":
+        if pending.analysis == "comparison":
+            st.session_state.comparison_results = []
+        else:
+            st.session_state[pending.analysis] = None
+        st.rerun()
+    if pending.analysis == "comparison":
+        st.session_state.comparison_drafts[pending.settings["file"]] = changed
+        st.session_state.comparison_revisions[pending.settings["file"]] = pending.settings["revision"]
+        _compare_files(pending.settings["filenames"])
+    else:
+        content = scenario_to_yaml(changed)
+        _activate_scenario(changed, content, sync_editor_widget=True)
+        if pending.analysis == "mc_result":
+            _run_mc(changed, MonteCarloConfig.model_validate(pending.settings), pending.seed)
+        elif pending.analysis == "simulation_result":
+            _run_applied_simulation(changed)
+        else:
+            st.session_state.purchase_retry = {"analysis": pending.analysis, "settings": pending.settings}
+    st.rerun()
 
 
 def sidebar():
@@ -340,32 +501,48 @@ def sidebar():
         "Scenario file",
         scenarios,
         label_visibility="collapsed",
+        key="scenario_file",
     )
+    if selected in st.session_state.comparison_drafts:
+        st.sidebar.caption("This file has a comparison draft. Load it to review or save the purchase decision.")
+        if st.sidebar.button("Discard comparison draft"):
+            st.session_state.comparison_drafts.pop(selected)
+            st.session_state.comparison_revisions.pop(selected, None)
+            st.session_state.comparison_results = []
+            st.session_state.purchase_history = [entry for entry in st.session_state.purchase_history
+                if entry["file"] != selected or entry["analysis"] != "comparison"]
+            st.rerun()
 
-    if st.sidebar.button("Load Scenario", width="stretch"):
+    unsaved = st.session_state.loaded_filename and st.session_state.get("yaml_editor") != st.session_state.saved_yaml
+    can_load = not unsaved or st.sidebar.checkbox(
+        "Discard unsaved changes on load", key=f"discard-{selected}-{st.session_state.active_scenario_fingerprint}"
+    )
+    if st.sidebar.button("Load Scenario", width="stretch", disabled=not can_load):
         try:
-            scenario = load_scenario(selected)
-            yaml_content = scenario_to_yaml(scenario)
+            scenario, saved_content = load_scenario_document(selected)
+            scenario = st.session_state.comparison_drafts.get(selected, scenario)
+            yaml_content = scenario_to_yaml(scenario) if selected in st.session_state.comparison_drafts else saved_content
             _activate_scenario(
                 scenario,
                 yaml_content,
                 sync_editor_widget=True,
             )
-            # Run simulation immediately
-            result = run_simulation(scenario)
-            _store_analysis_result("simulation_result", result, scenario)
-
-            # Run Monte Carlo if enabled
-            if st.session_state.mc_enabled:
-                config = _sidebar_monte_carlo_config(
-                    scenario,
-                    st.session_state.mc_num_sims,
+            st.session_state.loaded_filename = selected
+            st.session_state.saved_yaml = saved_content
+            st.session_state.loaded_revision = st.session_state.comparison_revisions.get(
+                selected, hashlib.sha256(saved_content.encode()).hexdigest()
+            )
+            st.session_state.purchase_history = [
+                entry for entry in st.session_state.purchase_history
+                if entry["analysis"] == "comparison" and entry["file"] in st.session_state.comparison_drafts
+            ]
+            if selected in st.session_state.comparison_drafts:
+                comparison_history = [entry for entry in st.session_state.purchase_history if entry["file"] == selected]
+                st.session_state.purchase_history.extend(
+                    {**entry, "analysis": "simulation_result"} for entry in comparison_history
                 )
-                mc_result = run_monte_carlo(scenario, config)
-                _store_analysis_result("mc_result", mc_result, scenario)
-            else:
-                st.session_state.mc_result = None
-                st.session_state.mc_scenario_fingerprint = None
+            st.session_state.pop("purchase_pending", None)
+            _run_applied_simulation(scenario)
 
             st.sidebar.success(f"Loaded: {scenario.name}")
         except Exception as e:
@@ -379,30 +556,30 @@ def sidebar():
         "Select scenarios to compare",
         scenarios,
         label_visibility="collapsed",
+        key="comparison_files",
     )
 
-    if st.sidebar.button("Compare", width="stretch") and comparison_scenarios:
-        results = []
-        for filename in comparison_scenarios:
-            try:
-                scenario = load_scenario(filename)
-                result = run_simulation(scenario)
-                results.append(result)
-            except Exception as e:
-                st.sidebar.error(f"Error with {filename}: {e}")
-        st.session_state.comparison_results = results
-        st.sidebar.success(f"Loaded {len(results)} scenarios for comparison")
+    if comparison_scenarios != st.session_state.comparison_selection:
+        st.session_state.comparison_results = []
+    pending = st.session_state.get("purchase_pending")
+    if pending and pending.analysis == "comparison" and pending.settings["filenames"] != comparison_scenarios:
+        st.session_state.pop("purchase_pending")
+    if st.sidebar.button("Compare", disabled=len(comparison_scenarios) < 2, width="stretch"):
+        _compare_files(comparison_scenarios)
 
     st.sidebar.divider()
 
     # Monte Carlo settings
     st.sidebar.subheader("Monte Carlo")
+    if "pending_mc_controls" in st.session_state:
+        enabled, count = st.session_state.pop("pending_mc_controls")
+        st.session_state.mc_enabled = enabled
+        st.session_state.mc_num_sims = count
+        st.session_state.mc_toggle = enabled
+        st.session_state.mc_paths = count
     previous_mc_enabled = st.session_state.mc_enabled
-    mc_enabled = st.sidebar.toggle(
-        "Enable Monte Carlo",
-        value=st.session_state.mc_enabled,
-        help="Run multiple simulations with stochastic parameters",
-    )
+    st.session_state.setdefault("mc_toggle", previous_mc_enabled)
+    mc_enabled = st.sidebar.toggle("Enable Monte Carlo", key="mc_toggle", help="Run sampled paths on the applied scenario")
     st.session_state.mc_enabled = mc_enabled
     if mc_enabled != previous_mc_enabled:
         st.session_state.mc_result = None
@@ -410,13 +587,11 @@ def sidebar():
 
     if st.session_state.mc_enabled:
         previous_num_sims = st.session_state.mc_num_sims
-        mc_num_sims = st.sidebar.slider(
-            "Number of simulations",
-            min_value=100,
-            max_value=15000,
-            value=st.session_state.mc_num_sims,
-            step=100,
-            help="More simulations = more accurate results but slower (10k+ recommended for detailed analysis)",
+        st.session_state.setdefault("mc_paths", previous_num_sims)
+        mc_num_sims = st.sidebar.number_input(
+            "Number of simulations", min_value=10, max_value=100000,
+            step=10, key="mc_paths",
+            help="Detailed analysis mode uses 10,000 paths. Larger runs take longer.",
         )
         st.session_state.mc_num_sims = mc_num_sims
         if mc_num_sims != previous_num_sims:
@@ -435,6 +610,12 @@ def sidebar():
                 st.sidebar.caption(
                     "Scenario MC policy: " + ", ".join(policy_notes) + "."
                 )
+            if st.sidebar.button("Run Monte Carlo", disabled=st.session_state.draft_dirty, width="stretch"):
+                config = _sidebar_monte_carlo_config(loaded_scenario, mc_num_sims)
+                try:
+                    _run_mc(loaded_scenario, config)
+                except (ValueError, ArithmeticError) as exc:
+                    st.sidebar.error(f"Monte Carlo failed: {exc}")
 
     st.sidebar.divider()
 
@@ -446,19 +627,161 @@ def sidebar():
     )
 
 
+_MONETARY_FIELDS = (
+    "gross_income", "federal_tax", "state_tax", "fica_tax", "capital_gains_tax",
+    "total_tax", "net_income", "total_expenses", "savings", "assets_sold",
+    "shortfall_debt", "new_shortfall_debt", "debt_repaid", "net_worth",
+    "accessible_net_worth", "post_tax_accessible_net_worth", "fire_net_worth",
+    "primary_residence_equity",
+)
+
+
+def _can_show_start_year_dollars(result: SimulationResult) -> bool:
+    cumulative_tax = 0.0
+    for snap in result.snapshots:
+        factor = snap.price_index
+        if not math.isfinite(factor) or factor <= 0:
+            return False
+        cumulative_tax += snap.total_tax / factor
+        if not math.isfinite(cumulative_tax):
+            return False
+        if factor < 1:
+            amounts = [getattr(snap, key) for key in _MONETARY_FIELDS]
+            amounts.extend(snap.assets.values())
+            if snap.ledger:
+                ledger = snap.ledger
+                amounts.extend((ledger.opening_net_worth, ledger.income, ledger.investment_growth,
+                                ledger.event_asset_change, ledger.spending, ledger.taxes, ledger.closing_net_worth,
+                                ledger.loan_principal_repaid, ledger.loan_interest_paid))
+                for items in (ledger.income_by_source, ledger.contributions_by_account,
+                              ledger.withdrawals_by_account, ledger.required_distributions):
+                    amounts.extend(items.values())
+                for loan in snap.loan_activity.values():
+                    amounts.extend(loan.model_dump().values())
+            if not math.isfinite(max(map(abs, amounts)) / factor):
+                return False
+    return True
+
+
+def _display_result(result: SimulationResult, in_start_year_dollars: bool) -> SimulationResult:
+    """Translate annual balances and flows; add annual real taxes for the cumulative figure."""
+    if not in_start_year_dollars:
+        return result
+    snapshots = []
+    cumulative_taxes = 0.0
+    for snap in result.snapshots:
+        factor = snap.price_index
+        values = {key: getattr(snap, key) / factor for key in _MONETARY_FIELDS}
+        cumulative_taxes += values["total_tax"]
+        values["cumulative_taxes_paid"] = cumulative_taxes
+        values["assets"] = {name: balance / factor for name, balance in snap.assets.items()}
+        snapshots.append(snap.model_copy(update=values))
+    return result.model_copy(update={"snapshots": snapshots})
+
+
+def _show_yearly_details(raw: SimulationResult, display: SimulationResult, units: str, real: bool) -> None:
+    with st.expander("View yearly details and reconcile a year"):
+        st.caption(f"Annual values in {units}.")
+        data = [{
+            "Year": s.year, "Primary age": s.age, "Gross cash inflow": s.gross_income,
+            "Income and payroll taxes": s.federal_tax + s.state_tax + s.fica_tax,
+            "Asset sales and withdrawals": s.assets_sold, "Sale / withdrawal tax": s.capital_gains_tax,
+            "Total tax": s.total_tax, "Expenses": s.total_expenses, "Savings": s.savings,
+            "New shortfall": s.new_shortfall_debt, "Shortfall repaid": s.debt_repaid,
+            "Carried shortfall": s.shortfall_debt, "Net worth": s.net_worth,
+        } for s in display.snapshots]
+        st.dataframe(pd.DataFrame(data), width="stretch", hide_index=True)
+        year = st.selectbox("Year to reconcile", [s.year for s in raw.snapshots])
+        snap = next(s for s in raw.snapshots if s.year == year)
+        ledger = snap.ledger
+        if ledger is None:
+            st.info("Run the projection again to generate its annual ledger.")
+            return
+        factor = snap.price_index if real else 1.0
+        st.caption(f"Policy year {ledger.policy_year} · {ledger.filing_status} · "
+                   + ("projected policy" if ledger.policy_projected else "base-year policy"))
+        bridge = {
+            "Opening net worth": ledger.opening_net_worth, "Income": ledger.income,
+            "Investment growth": ledger.investment_growth, "Asset changes from events": ledger.event_asset_change,
+            "Spending": -ledger.spending, "Taxes": -ledger.taxes, "Closing net worth": ledger.closing_net_worth,
+        }
+        st.dataframe(pd.DataFrame([{"Reconciliation": label, "Amount ($)": value / factor}
+            for label, value in bridge.items()]), width="stretch", hide_index=True)
+        if real:
+            st.caption(f"All entries in the reconciliation, including the opening balance, use the {year} price index.")
+        details = []
+        for kind, values in (("Income", ledger.income_by_source), ("Contribution", ledger.contributions_by_account),
+                             ("Withdrawal", ledger.withdrawals_by_account), ("Required distribution", ledger.required_distributions)):
+            details.extend({"Type": kind, "Source or account": name, "Amount ($)": amount / factor}
+                           for name, amount in values.items() if amount)
+        for kind, value in (("Loan principal repaid", ledger.loan_principal_repaid), ("Loan interest paid", ledger.loan_interest_paid)):
+            if value:
+                details.append({"Type": kind, "Source or account": "Household", "Amount ($)": value / factor})
+        if details:
+            st.dataframe(pd.DataFrame(details), width="stretch", hide_index=True)
+        if snap.loan_activity:
+            st.dataframe(pd.DataFrame([{"Loan": name, **{field.replace("_", " ").title(): value / factor
+                for field, value in loan.model_dump().items()}} for name, loan in snap.loan_activity.items()]),
+                width="stretch", hide_index=True)
+        if ledger.skipped_purchases:
+            st.warning("Purchases skipped: " + ", ".join(ledger.skipped_purchases))
+
+
 def tab_results(result: SimulationResult):
     """Render the single scenario results tab."""
     scenario = st.session_state.loaded_scenario
 
+    raw_result = result
+    findings = [
+        finding for snap in result.snapshots if snap.ledger
+        for finding in snap.ledger.purchase_findings
+    ]
+    if findings:
+        st.subheader("Purchase funding findings")
+        for finding in findings:
+            source = scenario.life_events[finding.event_index].details.get("source_asset", "Taxable Brokerage")
+            message = (f"{finding.event_name} · {finding.year}-{finding.month:02} · "
+                       f"cost ${finding.cost:,.2f}, cash available from {source} ${finding.available:,.2f}, "
+                       f"funding gap ${finding.gap:,.2f}")
+            if finding.action == "financed":
+                ending = result.snapshots[-1].liabilities.get(finding.loan_name, 0.0)
+                st.warning(f"Financed · {message}. {finding.loan_name} ends the projection at ${ending:,.2f}.")
+            else:
+                st.warning(f"Purchase skipped · {message}.")
+    real_available = _can_show_start_year_dollars(result)
+    basis = st.radio(
+        "Results dollar basis", ["Nominal dollars", "Start-year dollars"] if real_available else ["Nominal dollars"],
+        horizontal=True, help="Start-year dollars use this scenario’s cumulative general inflation.",
+    )
+    real = basis == "Start-year dollars"
+    units = f"{scenario.start_year} dollars" if real else "nominal dollars"
+    if not real_available:
+        st.caption("The modeled price index cannot produce finite start-year amounts across this projection. Showing nominal dollars.")
+    result = _display_result(result, real)
     last_snapshot = result.snapshots[-1]
     opening_net_worth = _configured_opening_net_worth(scenario)
+    with st.expander("Planning assumptions"):
+        assumptions = scenario.assumptions
+        st.write(
+            f"Starting filing status: {assumptions.filing_status.replace('_', ' ')}. "
+            f"Tax policy: {assumptions.policy_calendar.replace('_', ' ')}. "
+            f"Required distributions: {'enabled' if assumptions.required_distributions else 'disabled'}. "
+            f"Assumed tax rate on pre-tax retirement withdrawals: {assumptions.retirement_withdrawal_tax_rate:.1%}."
+        )
+        st.write(
+            f"General annual inflation: {assumptions.get_inflation_rate('general').mean:.1%}. "
+            f"FIRE expense basis: {assumptions.fire_expense_basis}. "
+            f"Cash reserve target: {assumptions.cash_buffer_months:g} months of expenses."
+        )
+        if assumptions.spouse_name:
+            st.caption(f"The survivor filing rule uses {assumptions.spouse_name} as the spouse.")
 
     # Life Events Timeline - Prominent display at top
     if scenario.life_events:
         st.subheader("Life Events Timeline")
 
         # Sort events by year
-        sorted_events = sorted(scenario.life_events, key=lambda e: e.year)
+        sorted_events = sorted((e for e in scenario.life_events if e.probability > 0), key=lambda e: (e.year, e.month))
 
         # Create a timeline table
         events_data = []
@@ -493,7 +816,7 @@ def tab_results(result: SimulationResult):
     # Key Milestones
     st.subheader("Key Milestones")
     st.caption(
-        "Dollar amounts are nominal (future-year) dollars. Ages shown without a "
+        f"Dollar amounts use {units}. Ages shown without a "
         "person's name are the primary person's age."
     )
 
@@ -516,9 +839,11 @@ def tab_results(result: SimulationResult):
     )
     fire_expense_basis, reference_fire_expenses = _fire_display_expenses(
         scenario,
-        result,
-        reference_snapshot,
+        raw_result,
+        raw_result.snapshots[reference_snapshot.year - scenario.start_year],
     )
+    if real:
+        reference_fire_expenses /= reference_snapshot.price_index
     fire_capital_target = reference_fire_expenses * 25
 
     if fire_year and fire_year <= target_fire_year:
@@ -556,20 +881,21 @@ def tab_results(result: SimulationResult):
             f"household lifetime endpoint in {household_lifetime_year} "
             f"({endpoint_label})."
         )
-    elif not result.lifetime_solvency:
+    if not result.lifetime_solvency:
         peak_shortfall = max(
             getattr(snapshot, "shortfall_debt", 0.0)
             for snapshot in result.snapshots
         )
+        first_shortfall = next(s for s in result.snapshots if s.new_shortfall_debt > 0)
         st.error(
-            f"**The plan has an unfunded-spending shortfall during the projection.** "
+            f"**First unfunded spending in {first_shortfall.year}: {format_currency(first_shortfall.new_shortfall_debt)}.** "
             f"Peak carried shortfall: {format_currency(peak_shortfall)}. "
             f"Ending shortfall at primary age {projection_end_age}: "
             f"{format_currency(outstanding_shortfall)}."
         )
     else:
         st.info(
-            f"**No outstanding modeled funding shortfall at the horizon:** "
+            f"**No modeled shortfall in any projected year:** "
             f"projection runs through primary age {projection_end_age}."
         )
     st.caption(
@@ -602,28 +928,27 @@ def tab_results(result: SimulationResult):
         with capital_col1:
             st.metric(
                 f"Screen expense basis in {scenario.start_year}",
-                format_currency(fire_expense_basis),
+                format_currency(fire_expense_basis) if fire_expense_basis is not None else "Unavailable",
             )
         with capital_col2:
             st.metric(
-                f"25× screen target in {reference_snapshot.year} (nominal)",
+                f"25× screen target in {reference_snapshot.year} ({units})",
                 format_currency(fire_capital_target),
             )
         with capital_col3:
             st.metric(
-                f"Estimated post-tax FIRE capital in {reference_snapshot.year} (nominal)",
+                f"Estimated post-tax FIRE capital in {reference_snapshot.year} ({units})",
                 format_currency(investable_capital),
             )
         with capital_col4:
             st.metric(
-                f"Estimated post-tax bridge capital in {reference_snapshot.year} (nominal)",
+                f"Estimated post-tax bridge capital in {reference_snapshot.year} ({units})",
                 format_currency(reference_snapshot.post_tax_accessible_net_worth),
             )
 
         if any(getattr(asset, "is_primary_residence", False) for asset in scenario.assets):
             st.metric(
-                f"Retained primary-home equity in {reference_snapshot.year} "
-                "(nominal; excluded from FIRE)",
+                f"Retained primary-home equity in {reference_snapshot.year} ({units}, excluded from FIRE)",
                 format_currency(retained_home_equity),
             )
 
@@ -671,27 +996,27 @@ def tab_results(result: SimulationResult):
         )
     with col2:
         st.metric(
-            "Horizon household net worth (nominal)",
+            f"Horizon household net worth ({units})",
             format_currency(last_snapshot.net_worth),
         )
         st.caption(f"{last_snapshot.year}, primary age {last_snapshot.age}")
     with col3:
         growth = last_snapshot.net_worth - opening_net_worth
         st.metric(
-            "Change in net worth (nominal)",
+            f"Change in net worth ({units})",
             format_currency(growth),
         )
     with col4:
         st.metric(
-            "Cumulative modeled taxes (nominal)",
+            f"Cumulative modeled taxes ({units})",
             format_currency(last_snapshot.cumulative_taxes_paid),
         )
 
     st.divider()
 
     # Charts
-    st.caption("All dollar values in the charts below are nominal.")
-    st.plotly_chart(net_worth_chart(result, life_events=scenario.life_events), use_container_width=True)
+    st.caption(f"Charts use {units}. Net-worth milestone thresholds are evaluated in nominal dollars.")
+    st.plotly_chart(net_worth_chart(result, life_events=[e for e in scenario.life_events if e.probability > 0], show_milestones=not real), use_container_width=True)
 
     col1, col2 = st.columns(2)
 
@@ -747,100 +1072,132 @@ def tab_results(result: SimulationResult):
             hide_index=True,
         )
 
-    # Detailed yearly table
-    with st.expander("View Yearly Details"):
-        st.caption("All dollar columns are nominal.")
-        df_data = []
-        for snapshot in result.snapshots:
-            # Get taxable brokerage balance
-            brokerage = next(
-                (v for k, v in snapshot.assets.items() if "brokerage" in k.lower()),
-                0.0
-            )
-            df_data.append({
-                "Year": snapshot.year,
-                "Primary person age": snapshot.age,
-                "Gross Cash Inflow": f"${snapshot.gross_income:,.0f}",
-                "Income Tax": f"${snapshot.federal_tax + snapshot.state_tax + snapshot.fica_tax:,.0f}",
-                "Assets Sold": f"${snapshot.assets_sold:,.0f}",
-                "Asset Sale / Withdrawal Tax": f"${snapshot.capital_gains_tax:,.0f}",
-                "Total Tax": f"${snapshot.total_tax:,.0f}",
-                "Expenses": f"${snapshot.total_expenses:,.0f}",
-                "Savings": f"${snapshot.savings:,.0f}",
-                "Brokerage": f"${brokerage:,.0f}",
-                "Net Worth": f"${snapshot.net_worth:,.0f}",
-            })
+    _show_yearly_details(raw_result, result, units, real)
 
-        st.dataframe(
-            pd.DataFrame(df_data),
-            use_container_width=True,
-            hide_index=True,
+
+def _apply_and_run(scenario: Scenario, content: str) -> None:
+    if st.session_state.active_scenario_fingerprint != scenario_fingerprint(scenario):
+        st.session_state.purchase_history = []
+    _activate_scenario(scenario, content, sync_editor_widget=False)
+    _run_applied_simulation(scenario)
+
+
+def _guided_editor(scenario: Scenario) -> None:
+    with st.expander("Guided inputs"):
+        st.caption("Edit a household retirement age, annual income, account balance, or annual spending. Applying a guided change regenerates the YAML from the validated values.")
+        sections = {
+            "Retirement age": ("person", "retirement_age"),
+            "Income": ("income_sources", "amount"),
+            "Account": ("assets", "balance"),
+            "Spending": ("expenses", "amount"),
+        }
+        section = st.selectbox("Input to change", list(sections))
+        field, amount_key = sections[section]
+        people = [scenario.person, *scenario.household_members]
+        entries = people if field == "person" else getattr(scenario, field)
+        labels = [entry.name for entry in entries]
+        index = st.selectbox(
+            "Household member" if field == "person" else section + " item",
+            range(len(entries) if field == "person" else len(entries) + 1),
+            format_func=lambda i: labels[i] if i < len(labels) else "Add new",
         )
+        existing = index < len(entries)
+        token = (st.session_state.active_scenario_fingerprint, section, index)
+        with st.form(f"guided-{token}"):
+            if not existing:
+                new_name = st.text_input("New item name")
+                if field in {"income_sources", "assets"}:
+                    owner = st.selectbox("Owner", [person.name for person in people])
+                if field == "assets":
+                    account_type = st.selectbox("Account type", ["taxable", "401k", "roth_ira", "traditional_ira", "hsa", "real_estate", "other"])
+            old_value = getattr(entries[index], amount_key) if existing else 0.0
+            if field == "person":
+                value = st.number_input("Retirement age", min_value=0, value=int(old_value), step=1)
+            else:
+                value = st.number_input(
+                    {"income_sources": "Annual income ($)", "expenses": "Annual spending ($)", "assets": "Account balance ($)"}[field],
+                    min_value=0.0, value=float(old_value), step=100.0,
+                )
+            submit = st.form_submit_button("Apply guided change", disabled=st.session_state.draft_dirty)
+        if submit:
+            data = scenario.model_dump(exclude_unset=True)
+            if field == "person":
+                person = data["person"] if index == 0 else data["household_members"][index - 1]
+                person[amount_key] = value
+            elif existing:
+                data[field][index][amount_key] = value
+            else:
+                if not new_name.strip():
+                    st.error("Enter a name for the new item.")
+                    return
+                item = {"name": new_name.strip(), amount_key: value}
+                if field in {"income_sources", "assets"}:
+                    item["owner"] = owner
+                if field == "assets":
+                    item["type"] = account_type
+                data.setdefault(field, []).append(item)
+            try:
+                changed = Scenario.model_validate(data)
+                content = scenario_to_yaml(changed)
+                st.session_state.pending_editor_yaml = content
+                _apply_and_run(changed, content)
+                st.rerun()
+            except (ValueError, ArithmeticError) as exc:
+                st.error(str(exc))
 
 
 def tab_editor():
-    """Render the scenario editor tab."""
+    """Apply a draft to all analyses, or persist it under its actual filename."""
     st.subheader("Scenario Editor")
-
-    if not st.session_state.loaded_scenario:
+    current = st.session_state.loaded_scenario
+    if current is None:
         st.info("Load a scenario from the sidebar to edit it.")
         return
 
-    # YAML editor
-    yaml_content = st.text_area(
-        "Edit scenario YAML",
-        value=st.session_state.yaml_editor_content,
-        height=500,
-        key="yaml_editor",
-    )
+    filename = st.session_state.loaded_filename
+    if filename:
+        st.caption(f"Open file · {filename}")
+    _guided_editor(current)
+    content = st.text_area("Edit scenario YAML", height=500, key="yaml_editor")
+    if st.session_state.draft_dirty:
+        st.info("Draft changes are pending. Apply the draft to use it in every analysis.")
+    elif content != st.session_state.saved_yaml:
+        st.info("Applied to analyses. Save to keep these changes on disk.")
 
-    col1, col2, col3 = st.columns([1, 1, 2])
+    if st.button("Apply and run", type="primary"):
+        try:
+            _apply_and_run(yaml_to_scenario(content), content)
+            st.rerun()
+        except (ValueError, ArithmeticError) as exc:
+            st.error(f"Could not apply the draft: {exc}")
 
-    with col1:
-        if st.button("Validate", width="stretch"):
-            try:
-                scenario = yaml_to_scenario(yaml_content)
-                st.success(f"Valid scenario: {scenario.name}")
-                st.session_state.yaml_editor_content = yaml_content
-            except Exception as e:
-                st.error(f"Invalid YAML: {e}")
-
-    with col2:
-        if st.button("Run Simulation", width="stretch"):
-            try:
-                scenario = yaml_to_scenario(yaml_content)
-                _activate_scenario(
-                    scenario,
-                    yaml_content,
-                    sync_editor_widget=False,
-                )
-                result = run_simulation(scenario)
-                _store_analysis_result("simulation_result", result, scenario)
-                st.success("Simulation complete!")
-                st.rerun()
-            except Exception as e:
-                st.error(f"Error: {e}")
-
-    st.divider()
-
-    # Save scenario
-    st.subheader("Save Scenario")
-
-    filename = st.text_input(
-        "Filename (without .yaml extension)",
-        value=st.session_state.loaded_scenario.name.lower().replace(" ", "_") if st.session_state.loaded_scenario else "",
-    )
-
-    if st.button("Save", width="stretch"):
-        if not filename:
-            st.error("Please enter a filename")
-        else:
-            try:
-                scenario = yaml_to_scenario(yaml_content)
-                filepath = save_scenario(scenario, f"{filename}.yaml")
-                st.success(f"Saved to {filepath}")
-            except Exception as e:
-                st.error(f"Error saving: {e}")
+    overwrite = st.button("Save", disabled=not filename, help=f"Save to the open file, {filename}")
+    new_name = st.text_input("New scenario filename", placeholder="retirement_alternative.yaml")
+    save_as = st.button("Save As", disabled=not new_name.strip())
+    if overwrite or save_as:
+        try:
+            scenario = yaml_to_scenario(content)
+            if overwrite:
+                _, current_content = load_scenario_document(filename)
+                if hashlib.sha256(current_content.encode()).hexdigest() != st.session_state.loaded_revision:
+                    raise ValueError(f"{filename} changed on disk. Use Save As to keep this draft, or reload the file.")
+            _apply_and_run(scenario, content)
+            dest = new_name.strip() if save_as else filename
+            path = save_scenario(scenario, dest, overwrite=overwrite, source_yaml=content)
+            st.session_state.comparison_drafts.pop(path.name, None)
+            st.session_state.comparison_revisions.pop(path.name, None)
+            for prior in st.session_state.purchase_history:
+                if prior["file"] == filename and prior["analysis"] != "comparison":
+                    prior["file"] = path.name
+            st.session_state.loaded_filename = path.name
+            st.session_state.saved_yaml = content
+            st.session_state.loaded_revision = hashlib.sha256(content.encode()).hexdigest()
+            st.session_state.pending_selection = path.name
+            st.session_state.comparison_results = []
+            st.session_state.saved_notice = f"Saved {path.name}."
+            st.rerun()
+        except (OSError, ValueError, ArithmeticError) as exc:
+            st.error(f"Could not save the scenario: {exc}")
 
 
 def tab_comparison():
@@ -851,69 +1208,51 @@ def tab_comparison():
         st.info("Select scenarios to compare in the sidebar.")
         return
 
-    results = st.session_state.comparison_results
-
-    # Net worth comparison chart
-    st.caption(
-        "All dollar values are nominal. Each scenario may have a different projection "
-        "horizon; compare the reported end year and primary-person age."
-    )
-    st.plotly_chart(comparison_chart(results), width="stretch")
-
-    st.divider()
-
-    # Side-by-side milestone comparison
-    st.subheader("Milestone Comparison")
-
-    milestone_labels = {
-        "net_worth_1m": "$1M",
-        "net_worth_2m": "$2M",
-        "net_worth_5m": "$5M",
-        "net_worth_10m": "$10M",
-        "net_worth_20m": "$20M",
-        "net_worth_50m": "$50M",
-        "fire_number": "FIRE screen first passes",
-    }
-
-    # Build comparison table
-    comparison_data = {"Milestone": list(milestone_labels.values())}
-
-    for result in results:
-        col_data = []
-        for key in milestone_labels:
-            year = result.milestones.get(key)
-            col_data.append(str(year) if year else "-")
-        comparison_data[result.scenario_name] = col_data
-
-    st.dataframe(
-        pd.DataFrame(comparison_data),
-        width="stretch",
-        hide_index=True,
-    )
-
-    st.divider()
-
-    # Projection-horizon net worth comparison
-    st.subheader("Projection-Horizon Net Worth Comparison")
-
-    final_data = []
-    for result in results:
-        last = result.snapshots[-1]
-        final_data.append({
-            "Scenario": result.scenario_name,
-            "Horizon net worth (nominal)": format_currency(last.net_worth),
-            "Projection end year": last.year,
-            "Primary person age": last.age,
-            "Cumulative modeled taxes (nominal)": format_currency(
-                last.cumulative_taxes_paid
-            ),
+    pairs = st.session_state.comparison_results
+    labels = [f"{r.scenario_name} ({filename})" for filename, r in pairs]
+    # The chart uses the result name for its legend. Keep the original models intact.
+    chart_results = [
+        result.model_copy(update={"scenario_name": label})
+        for label, (_, result) in zip(labels, pairs, strict=True)
+    ]
+    st.plotly_chart(comparison_chart(chart_results), width="stretch")
+    first = max(result.snapshots[0].year for _, result in pairs)
+    last = min(result.snapshots[-1].year for _, result in pairs)
+    if first > last:
+        st.info("The scenarios have no overlapping projection years.")
+        return
+    year = st.selectbox("Common comparison year", range(first, last + 1), index=last - first)
+    st.caption("Each balance is measured at the end of the selected calendar year in nominal dollars.")
+    rows = []
+    for label, (_, result) in zip(labels, pairs, strict=True):
+        snap = next(s for s in result.snapshots if s.year == year)
+        first_shortfall = next(
+            (s.year for s in result.snapshots if s.year <= year and s.new_shortfall_debt > 0),
+            None,
+        )
+        rows.append({
+            "Scenario": label, "Year": year, "Primary age": snap.age,
+            "Net worth ($)": snap.net_worth, "Post-tax FIRE capital ($)": snap.fire_net_worth,
+            "Carried shortfall ($)": snap.shortfall_debt,
+            "First shortfall through selected year": first_shortfall,
+            "Projection ends": result.snapshots[-1].year,
         })
-
-    st.dataframe(
-        pd.DataFrame(final_data),
-        width="stretch",
-        hide_index=True,
-    )
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    st.subheader("Milestone comparison")
+    milestones = {
+        "fire_number": "FIRE screen", "retirement_ready": "25× capital screen",
+        "net_worth_1m": "$1M net worth", "net_worth_2m": "$2M net worth",
+        "net_worth_5m": "$5M net worth", "net_worth_10m": "$10M net worth",
+        "net_worth_20m": "$20M net worth", "net_worth_50m": "$50M net worth",
+    }
+    rows = []
+    for key, name in milestones.items():
+        row = {"Milestone": name}
+        for label, (_, result) in zip(labels, pairs, strict=True):
+            crossing = result.milestones.get(key)
+            row[label] = str(crossing) if crossing is not None and crossing <= year else "Pending"
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 
 def tab_monte_carlo():
@@ -921,20 +1260,68 @@ def tab_monte_carlo():
     st.subheader("Monte Carlo Analysis")
 
     scenario = st.session_state.loaded_scenario
+    if scenario is None:
+        st.info("Apply a scenario to run Monte Carlo.")
+        return
+    settings = _sidebar_monte_carlo_config(scenario, st.session_state.mc_num_sims)
     mc_result: MonteCarloResult | None = _current_analysis_result(
-        "mc_result",
-        scenario,
+        "mc_result", scenario, settings=settings.model_dump(mode="json"),
     )
     if not mc_result:
-        if not st.session_state.mc_enabled:
-            st.info("Enable Monte Carlo in the sidebar and reload a scenario to see probabilistic analysis.")
-        else:
-            st.info("Load the current scenario inputs to run Monte Carlo simulation.")
+        st.info("Run Monte Carlo from the sidebar for the applied scenario and selected settings.")
         return
 
-    # Summary metrics
-    st.markdown(f"**{mc_result.num_simulations} simulations run**")
-
+    attempted = mc_result.num_simulations
+    completed = mc_result.completed_paths
+    end_year = scenario.start_year + scenario.simulation_years
+    st.markdown(f"**{completed:,} of {attempted:,} paths completed the projection.**")
+    st.metric(f"Paths funding the plan through {end_year}", f"{mc_result.lifetime_solvency_probability:.1%}",
+              help="Denominator: all attempted paths. A path must fund required purchases and avoid any spending shortfall.")
+    if mc_result.purchase_funding_failures:
+        st.warning(f"Required purchases stopped {attempted - completed:,} paths ({(attempted - completed) / attempted:.1%}).")
+        st.caption("Each stopped path appears once, at its first unfunded required purchase. Amounts summarize the paths stopped at that event.")
+        st.dataframe([{
+            "Year": failure.year, "First unfunded purchase": failure.event_name,
+            "Paths": failure.path_count, "Share of all attempts": f"{failure.path_count / attempted:.1%}",
+            "Median amount missing": format_currency(failure.median_funding_gap),
+        } for failure in mc_result.purchase_funding_failures], hide_index=True)
+        for finding in mc_result.purchase_funding_failures:
+            if st.button(f"Review {finding.event_name} funding ({finding.year}-{finding.month:02})",
+                         key=f"mc_purchase_{finding.event_index}"):
+                _queue_purchase_decision(scenario, finding, analysis="mc_result",
+                                         settings=settings.model_dump(mode="json"), affected_paths=finding.path_count,
+                                         total_paths=attempted, seed=mc_result.seed)
+    if mc_result.resolved_purchase_findings:
+        st.subheader("Purchase funding decisions observed across all paths")
+        st.dataframe([{
+            "Year": finding.year, "Purchase": finding.event_name, "Decision": finding.action,
+            "Paths": finding.path_count, "Share of all attempts": f"{finding.path_count / attempted:.1%}",
+            "Required": format_currency(finding.required), "Median available": format_currency(finding.available),
+            "Median funding gap": format_currency(finding.gap), "Loan": finding.loan_name or "—",
+        } for finding in mc_result.resolved_purchase_findings], hide_index=True)
+    st.caption(f"Random seed: {mc_result.seed}")
+    if not completed:
+        st.info("Every path stopped at a required purchase. Horizon wealth and milestone timing are unavailable.")
+        return
+    if mc_result.gap_loan_history:
+        st.subheader("Gap loans across Monte Carlo paths")
+        name = st.selectbox("Gap loan", sorted(mc_result.gap_loan_history))
+        st.caption(
+            f"Shares and mean dollar amounts use all {completed:,} completed paths, including paths "
+            "that paid cash. New-loan medians use paths that borrowed that year. Outstanding-balance "
+            "medians use paths still owing money at year end."
+        )
+        st.dataframe([{
+            "Year": year.year, "New loans (paths)": year.originated_paths,
+            "Median new loan": format_currency(year.median_new_principal) if year.median_new_principal is not None else "—",
+            "Outstanding (paths)": year.paths_with_closing_balance,
+            "Outstanding (%)": f"{year.share_with_closing_balance:.1%}",
+            "Median outstanding balance": format_currency(year.median_balance_among_outstanding) if year.median_balance_among_outstanding is not None else "—",
+            "Mean year-end balance": format_currency(year.mean_closing_balance),
+            "Mean principal paid": format_currency(year.mean_principal_paid),
+            "Mean interest paid": format_currency(year.mean_interest_paid),
+        } for year in mc_result.gap_loan_history[name]], hide_index=True)
+    st.caption(f"Wealth distributions, spending shortfalls and milestone probabilities below use the {completed:,} completed paths.")
     final_snapshot = mc_result.snapshots[-1]
     projection_end_age = final_snapshot.age
     projection_end_year = final_snapshot.year
@@ -987,42 +1374,33 @@ def tab_monte_carlo():
         household_size = 1 + len(getattr(scenario, "household_members", []))
         st.metric("Household members modeled", f"{household_size}")
 
-    lifetime_solvency_probability = getattr(
-        mc_result, "lifetime_solvency_probability", 0.0
-    )
     if projection_end_year < household_lifetime_year:
-        year_gap = household_lifetime_year - projection_end_year
         st.warning(
-            f"Lifetime funding is not assessed: simulations stop in "
-            f"{projection_end_year}, {year_gap} years before the latest configured "
-            f"household lifetime endpoint in {household_lifetime_year} "
-            f"({', '.join(endpoint_members)})."
+            f"The modeled horizon ends in {projection_end_year}. The latest household lifetime "
+            f"endpoint is {household_lifetime_year} ({', '.join(endpoint_members)})."
         )
-    else:
-        st.metric(
-            "Paths without any modeled shortfall",
-            f"{lifetime_solvency_probability:.0%}",
-            help=(
-                "Share of paths that never create an unfunded-spending liability "
-                "through the projection. This is not a retirement-success guarantee."
+    st.subheader("Spending shortfalls")
+    st.write(f"{mc_result.shortfall_paths:,} of {completed:,} completed paths had a spending shortfall.")
+    if mc_result.shortfall_paths:
+        st.metric("Median peak debt among affected paths", format_currency(mc_result.median_peak_shortfall_among_affected))
+    with st.expander("Yearly shortfall frequency and severity"):
+        st.dataframe([{
+            "Year": point.year, "First shortfall (paths)": point.first_shortfall_paths,
+            "Carrying debt (% of completed paths)": f"{point.probability_of_shortfall:.1%}",
+            "Median debt among paths carrying debt": (
+                format_currency(point.shortfall_debt_median_among_affected)
+                if point.shortfall_debt_median_among_affected is not None else "—"
             ),
-        )
-    st.caption(
-        "The horizon shortfall measure and FIRE screen answer different questions. "
-        "Neither probability guarantees future retirement success."
-    )
+        } for point in mc_result.snapshots], hide_index=True)
 
     st.divider()
-
-    # Milestone Probabilities
     st.subheader("Screening Milestone Probabilities")
-    retirement_age = scenario.person.retirement_age
-    st.caption(
-        f"Showing probability of first passing each screen by the primary person's "
-        f"target retirement age {retirement_age}. FIRE is a screening milestone, "
-        "not a lifetime-solvency result."
-    )
-
+    target_retirement_year = scenario.person.birth_year + scenario.person.retirement_age
+    if scenario.start_year <= target_retirement_year <= projection_end_year:
+        st.caption(f"Probabilities are measured by primary retirement age {scenario.person.retirement_age}.")
+    else:
+        st.caption(f"Retirement year {target_retirement_year} is outside the projection. Probabilities cover {scenario.start_year}–{projection_end_year}.")
+    st.caption("Timing ranges use only completed paths that reached the milestone during the projection.")
     for prob in mc_result.milestone_probabilities:
         # Build milestone label
         if prob.milestone == "fire_number":
@@ -1044,7 +1422,7 @@ def tab_monte_carlo():
                     f"**{display_prob:.0%}**"
                 )
             else:
-                progress_text = f"{label}: **{display_prob:.0%}**"
+                progress_text = f"{label} during projection: **{display_prob:.0%}**"
 
             st.progress(display_prob, text=progress_text)
 
@@ -1100,6 +1478,16 @@ def tab_sensitivity():
 
     scenario = st.session_state.loaded_scenario
 
+    retry = st.session_state.get("purchase_retry") or {}
+    retry_analysis = retry.get("analysis")
+    if retry_analysis in {"sensitivity_result", "what_if_result"}:
+        st.session_state.pop("purchase_retry")
+    if retry_analysis == "sensitivity_result":
+        metric, pct, count = retry["settings"]
+        st.session_state["tornado_metric"] = metric
+        st.session_state["tornado_percent"] = round(100 * pct)
+        st.session_state["tornado_top_n"] = count
+
     # Controls
     st.markdown("Analyze which variables have the most impact on your financial outcomes.")
 
@@ -1114,7 +1502,7 @@ def tab_sensitivity():
                 "fire_year": "FIRE Screen Year",
                 "final_savings_rate": "Final Savings Rate",
             }.get(x, x),
-            help="The metric to analyze sensitivity for",
+            help="The metric to analyze sensitivity for", key="tornado_metric",
         ))
 
     with col2:
@@ -1122,7 +1510,7 @@ def tab_sensitivity():
             "Variation %",
             min_value=5,
             max_value=50,
-            value=20,
+            value=20, key="tornado_percent",
             step=5,
             help="How much to vary each parameter (e.g., ±20%)",
         ) / 100
@@ -1132,12 +1520,14 @@ def tab_sensitivity():
             "Top Variables",
             min_value=5,
             max_value=15,
-            value=10,
+            value=10, key="tornado_top_n",
             help="Number of top variables to show",
         )
 
+    tornado_settings = (target_metric, variation_pct, top_n)
+
     # Run Tornado Analysis
-    if st.button("Run Tornado Analysis", type="primary"):
+    if st.button("Run Tornado Analysis", type="primary") or retry_analysis == "sensitivity_result":
         with st.spinner("Running sensitivity analysis... This may take a moment."):
             progress_bar = st.progress(0)
 
@@ -1152,19 +1542,20 @@ def tab_sensitivity():
                     top_n=top_n,
                     progress_callback=update_progress,
                 )
-                _store_analysis_result("sensitivity_result", run_result, scenario)
+                _store_analysis_result("sensitivity_result", run_result, scenario, settings=tornado_settings)
                 progress_bar.empty()
                 st.success(
-                    f"Analysis complete! Analyzed "
-                    f"{len(run_result.sensitivities)} variables."
+                    f"Showing {len(run_result.sensitivities)} ranked variables."
                 )
+            except UnderfundedPurchase as exc:
+                _queue_purchase_decision(scenario, exc, analysis="sensitivity_result", settings=tornado_settings)
             except Exception as e:
                 st.error(f"Error running analysis: {e}")
 
     # Display results
     result = cast(
         TornadoResult | None,
-        _current_analysis_result("sensitivity_result", scenario),
+        _current_analysis_result("sensitivity_result", scenario, settings=tornado_settings),
     )
     if result:
 
@@ -1180,7 +1571,9 @@ def tab_sensitivity():
                 "final_savings_rate": "final savings rate",
             }.get(result.metric_name, result.metric_name.replace("_", " "))
             st.markdown(f"**Base {metric_label}:** ")
-            if result.metric_name == "final_net_worth":
+            if result.base_value is None:
+                st.markdown(f"### {result.base_reason}")
+            elif result.metric_name == "final_net_worth":
                 st.markdown(f"### {format_currency(result.base_value)}")
             elif result.metric_name == "fire_year":
                 st.markdown(f"### {int(result.base_value)}")
@@ -1196,47 +1589,65 @@ def tab_sensitivity():
 
         st.divider()
 
-        # Tornado Chart
-        st.subheader("Tornado Chart")
-        st.caption("Shows how varying each input affects the outcome. Longer bars = more impact.")
-        st.plotly_chart(tornado_chart(result), use_container_width=True)
+        if result.unranked:
+            with st.expander(f"Unranked inputs ({len(result.unranked)})", expanded=not result.sensitivities):
+                for item in result.unranked:
+                    st.write(item.variable_label)
+                    st.caption(item.reason)
+                    for label, bound in (("Low", item.low), ("High", item.high)):
+                        if bound is not None:
+                            st.caption(f"{label}: {bound.value:g}" if bound.value is not None else f"{label}: {bound.reason}")
+                            if bound.purchase_failure and st.button(
+                                f"Review purchase for {label.lower()} {item.variable_label}",
+                                key=f"tornado_purchase_{label}_{item.variable_label}",
+                            ):
+                                _queue_purchase_decision(scenario, bound.purchase_failure,
+                                                         analysis="sensitivity_result", settings=tornado_settings)
 
-        # Spider Chart
-        col1, col2 = st.columns(2)
+        if result.sensitivities:
+            # Tornado Chart
+            st.subheader("Tornado Chart")
+            st.caption("Shows how varying each input affects the outcome. Longer bars = more impact.")
+            st.plotly_chart(tornado_chart(result), use_container_width=True)
 
-        with col1:
-            st.subheader("Spider Chart")
-            st.caption("Relative impact of each variable (normalized to 100%)")
-            st.plotly_chart(
-                spider_chart(result.sensitivities, result.metric_name),
-                use_container_width=True,
-            )
+            # Spider Chart
+            col1, col2 = st.columns(2)
 
-        with col2:
-            st.subheader("Key Insights")
-            st.markdown("**Top 5 Most Impactful Variables:**")
+            with col1:
+                st.subheader("Spider Chart")
+                st.caption("Relative impact of each variable (normalized to 100%)")
+                st.plotly_chart(
+                    spider_chart(result.sensitivities, result.metric_name),
+                    use_container_width=True,
+                )
 
-            for i, sens in enumerate(result.sensitivities[:5], 1):
-                # Determine direction
-                if sens.high_result > sens.low_result:
-                    direction = "Higher values increase outcome"
-                else:
-                    direction = "Higher values decrease outcome"
+            with col2:
+                st.subheader("Key Insights")
+                st.markdown("**Top 5 Most Impactful Variables:**")
 
-                if result.metric_name == "final_net_worth":
-                    impact_str = format_currency(sens.impact)
-                elif result.metric_name == "fire_year":
-                    impact_str = f"{sens.impact:.1f} years"
-                else:
-                    impact_str = f"{sens.impact:.2%}"
+                for i, sens in enumerate(result.sensitivities[:5], 1):
+                    # Determine direction
+                    if sens.high_result > sens.low_result:
+                        direction = "Higher values increase the outcome"
+                    elif sens.high_result < sens.low_result:
+                        direction = "Higher values decrease the outcome"
+                    else:
+                        direction = "Both settings have the same outcome"
 
-                st.markdown(f"{i}. **{sens.variable_label}**: ±{impact_str}")
-                st.caption(f"   {direction}")
+                    if result.metric_name == "final_net_worth":
+                        impact_str = format_currency(sens.impact)
+                    elif result.metric_name == "fire_year":
+                        impact_str = f"{sens.impact:.1f} years"
+                    else:
+                        impact_str = f"{sens.impact:.2%}"
 
-        # Detailed Table
-        with st.expander("View Detailed Results"):
-            df = sensitivity_summary_table(result.sensitivities, result.metric_name)
-            st.dataframe(df, use_container_width=True, hide_index=True)
+                    st.markdown(f"{i}. **{sens.variable_label}**: {impact_str} spread")
+                    st.caption(f"   {direction}")
+
+            # Detailed Table
+            with st.expander("View Detailed Results"):
+                df = sensitivity_summary_table(result.sensitivities, result.metric_name)
+                st.dataframe(df, use_container_width=True, hide_index=True)
 
     st.divider()
 
@@ -1282,7 +1693,7 @@ def tab_sensitivity():
     # Add assumptions
     available_vars.append((
         "assumptions.state_tax_rate",
-        f"State Tax Rate ({scenario.assumptions.state_tax_rate:.1%})",
+        f"State Tax Rate ({scenario_state_rate(scenario, scenario.start_year):.1%})",
     ))
     general_inflation = scenario.assumptions.get_inflation_rate("general").mean
     available_vars.append((
@@ -1296,89 +1707,41 @@ def tab_sensitivity():
         f"Projection Years ({scenario.simulation_years} years)",
     ))
 
-    # Initialize analyzer
     analyzer = SensitivityAnalyzer(scenario)
+    paths = [path for path, _ in available_vars]
+    if retry_analysis == "what_if_result":
+        p1, lo1, hi1, n1, p2, lo2, hi2, n2, metric = retry["settings"]
+        st.session_state.update({
+            "matrix_x": paths.index(p1), "matrix_y": paths.index(p2),
+            f"matrix_low_{p1}": lo1, f"matrix_high_{p1}": hi1, "var1_steps": n1,
+            f"matrix_low_{p2}": lo2, f"matrix_high_{p2}": hi2, "var2_steps": n2,
+            "what_if_metric": metric,
+        })
 
-    # Initialize variables with defaults
-    var1_min, var1_max, var1_steps = 0.0, 1.0, 5
-    var2_min, var2_max, var2_steps = 0.0, 1.0, 5
-    can_run_what_if = False
+    def axis_range(index, axis):
+        path, label = available_vars[index]
+        base = analyzer._resolve_path(path)[0][1]
+        low, high = sorted((float(base * 0.5), float(base * 1.5))) if base else (0.0, 1.0)
+        low = st.number_input(f"{label} Min", value=low, format="%.2f", key=f"matrix_low_{path}")
+        high = st.number_input(f"{label} Max", value=high, format="%.2f", key=f"matrix_high_{path}")
+        steps = st.slider("Steps", min_value=3, max_value=10, value=5, key=f"var{axis}_steps")
+        return path, label, low, high, steps
 
     col1, col2 = st.columns(2)
-
     with col1:
-        var1_idx = st.selectbox(
-            "Variable 1 (X-axis)",
-            range(len(available_vars)),
-            format_func=lambda i: available_vars[i][1],
-        )
-        var1_path, var1_label = available_vars[var1_idx]
-
-        # Get current value to set default range
-        # Tuple format: (resolved_path, current_value, is_distribution, item_name)
-        resolved1 = analyzer._resolve_path(var1_path)
-        if resolved1:
-            base_val1 = resolved1[0][1]  # current_value is at index 1
-            if base_val1 != 0:
-                var1_min = st.number_input(
-                    f"{var1_label} Min",
-                    value=float(base_val1 * 0.5),
-                    format="%.2f",
-                )
-                var1_max = st.number_input(
-                    f"{var1_label} Max",
-                    value=float(base_val1 * 1.5),
-                    format="%.2f",
-                )
-            else:
-                var1_min = st.number_input(f"{var1_label} Min", value=0.0, format="%.2f")
-                var1_max = st.number_input(f"{var1_label} Max", value=1.0, format="%.2f")
-            var1_steps = st.slider("Steps", min_value=3, max_value=10, value=5, key="var1_steps")
-            can_run_what_if = True
-        else:
-            st.warning(f"Could not resolve path: {var1_path}")
-
+        var1_idx = st.selectbox("Variable 1 (X-axis)", range(len(available_vars)),
+                                format_func=lambda i: available_vars[i][1], key="matrix_x")
+        var1_path, var1_label, var1_min, var1_max, var1_steps = axis_range(var1_idx, 1)
     with col2:
-        # Default to a different variable than var1 if possible
-        default_var2_idx = min(1, len(available_vars) - 1) if len(available_vars) > 1 else 0
-        # Try to pick an asset if var1 is income, or vice versa
-        if var1_idx < len(available_vars):
-            var1_type = available_vars[var1_idx][1].split(":")[0] if ":" in available_vars[var1_idx][1] else ""
-            for i, (_, label) in enumerate(available_vars):
-                if i != var1_idx and ":" in label and label.split(":")[0] != var1_type:
-                    default_var2_idx = i
-                    break
-
-        var2_idx = st.selectbox(
-            "Variable 2 (Y-axis)",
-            range(len(available_vars)),
-            format_func=lambda i: available_vars[i][1],
-            index=default_var2_idx,
-        )
-        var2_path, var2_label = available_vars[var2_idx]
-
-        # Tuple format: (resolved_path, current_value, is_distribution, item_name)
-        resolved2 = analyzer._resolve_path(var2_path)
-        if resolved2:
-            base_val2 = resolved2[0][1]  # current_value is at index 1
-            if base_val2 != 0:
-                var2_min = st.number_input(
-                    f"{var2_label} Min",
-                    value=float(base_val2 * 0.5),
-                    format="%.2f",
-                )
-                var2_max = st.number_input(
-                    f"{var2_label} Max",
-                    value=float(base_val2 * 1.5),
-                    format="%.2f",
-                )
-            else:
-                var2_min = st.number_input(f"{var2_label} Min", value=0.0, format="%.2f")
-                var2_max = st.number_input(f"{var2_label} Max", value=1.0, format="%.2f")
-            var2_steps = st.slider("Steps", min_value=3, max_value=10, value=5, key="var2_steps")
-        else:
-            st.warning(f"Could not resolve path: {var2_path}")
-            can_run_what_if = False
+        other_indices = [i for i in range(len(available_vars)) if i != var1_idx]
+        if st.session_state.get("matrix_y") not in other_indices:
+            st.session_state["matrix_y"] = other_indices[0]
+        var2_idx = st.selectbox("Variable 2 (Y-axis)", other_indices,
+                                format_func=lambda i: available_vars[i][1], key="matrix_y")
+        var2_path, var2_label, var2_min, var2_max, var2_steps = axis_range(var2_idx, 2)
+    can_run_what_if = var1_min <= var1_max and var2_min <= var2_max
+    if not can_run_what_if:
+        st.warning("Each axis minimum must be at or below its maximum.")
 
     what_if_metric = cast(TargetMetric, st.selectbox(
         "What-If Target Metric",
@@ -1390,7 +1753,10 @@ def tab_sensitivity():
         key="what_if_metric",
     ))
 
-    if st.button("Run What-If Analysis", disabled=not can_run_what_if):
+    matrix_settings = (var1_path, var1_min, var1_max, var1_steps,
+                       var2_path, var2_min, var2_max, var2_steps, what_if_metric)
+
+    if st.button("Run What-If Analysis", disabled=not can_run_what_if) or retry_analysis == "what_if_result":
         with st.spinner(f"Running what-if analysis ({var1_steps * var2_steps} simulations)..."):
             progress_bar = st.progress(0)
 
@@ -1416,17 +1782,19 @@ def tab_sensitivity():
                     variable2_label=clean_label(var2_label),
                 )
                 _store_analysis_result(
-                    "what_if_result", run_what_if_result, scenario
+                    "what_if_result", run_what_if_result, scenario, settings=matrix_settings
                 )
                 progress_bar.empty()
                 st.success("What-if analysis complete!")
+            except UnderfundedPurchase as exc:
+                _queue_purchase_decision(scenario, exc, analysis="what_if_result", settings=matrix_settings)
             except Exception as e:
                 st.error(f"Error: {e}")
 
     # Display what-if results
     what_if_result = cast(
         WhatIfMatrix | None,
-        _current_analysis_result("what_if_result", scenario),
+        _current_analysis_result("what_if_result", scenario, settings=matrix_settings),
     )
     if what_if_result:
 
@@ -1434,6 +1802,24 @@ def tab_sensitivity():
             sensitivity_heatmap(what_if_result),
             use_container_width=True,
         )
+
+        unavailable = [cell for cell in what_if_result.cells if cell.status != "computed"]
+        if unavailable:
+            with st.expander(f"Combinations without a numeric result ({len(unavailable)})", expanded=True):
+                st.dataframe([{
+                    what_if_result.variable1_label: cell.var1_value,
+                    what_if_result.variable2_label: cell.var2_value,
+                    "Outcome": cell.status, "Reason": cell.reason,
+                } for cell in unavailable], hide_index=True)
+                blocked_cells = [cell for cell in unavailable if cell.purchase_failure]
+                if blocked_cells:
+                    selected = st.selectbox("Choose a blocked combination", blocked_cells,
+                        format_func=lambda cell: f"{what_if_result.variable1_label} {cell.var1_value:g} · "
+                                                 f"{what_if_result.variable2_label} {cell.var2_value:g} · "
+                                                 f"{cell.purchase_failure.event_name}")
+                    if st.button("Review purchase funding for this combination"):
+                        _queue_purchase_decision(scenario, selected.purchase_failure,
+                                                 analysis="what_if_result", settings=matrix_settings)
 
         st.caption(
             f"Heatmap shows {what_if_result.metric_name.replace('_', ' ').title()} "
@@ -1447,8 +1833,12 @@ def main():
     """Main application entry point."""
     _enforce_local_only_bind()
     init_session_state()
-    sidebar()
+    if "pending_editor_yaml" in st.session_state:
+        st.session_state.yaml_editor = st.session_state.pop("pending_editor_yaml")
+    if "pending_selection" in st.session_state:
+        st.session_state.scenario_file = st.session_state.pop("pending_selection")
     _invalidate_changed_editor()
+    sidebar()
 
     # Main content area
     if st.session_state.loaded_scenario:
@@ -1457,6 +1847,8 @@ def main():
     else:
         st.title("FutureBucks")
         st.caption("Life-event-driven financial simulation tool")
+
+    _purchase_decisions()
 
     # Tabs
     tab1, tab2, tab3, tab4, tab5 = st.tabs(["Results", "Monte Carlo", "Sensitivity", "Editor", "Comparison"])
@@ -1475,9 +1867,14 @@ def main():
         tab_monte_carlo()
 
     with tab3:
-        tab_sensitivity()
+        if st.session_state.draft_dirty:
+            st.info("Apply the draft in the editor to run sensitivity analysis.")
+        else:
+            tab_sensitivity()
 
     with tab4:
+        if "saved_notice" in st.session_state:
+            st.success(st.session_state.pop("saved_notice"))
         tab_editor()
 
     with tab5:
